@@ -12,6 +12,7 @@ import (
 	"io"
 	"log"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -54,6 +55,7 @@ type StepStatus struct {
 	OptimizationState    string
 	TelemetryData        *types.TelemetryData
 	NativeArtifactOutput string
+	GitCloneMetadata     string
 	LogServiceStats      *api.LogServiceStats
 }
 
@@ -117,10 +119,12 @@ func (e *StepExecutor) StartStep(ctx context.Context, r *api.StartStepRequest) e
 		wr := getLogStreamWriter(r)
 		state, outputs, envs, artifact, outputV2, telemetrydata, optimizationState, stepErr := e.executeStep(r, wr)
 		nativeArtifactRaw, artifactVars := readNativeArtifact(r.ID, artifactLookupEnvs(e.engine.GetPipelineEnvs(), r.Envs))
+		gitCloneMetadata := readGitCloneMetadata(r.ID)
 		outputs = mergeArtifactVars(outputs, artifactVars)
 		status := StepStatus{Status: Complete, State: state, StepErr: stepErr, Outputs: outputs, Envs: envs,
 			Artifact: artifact, OutputV2: outputV2, OptimizationState: optimizationState, TelemetryData: telemetrydata,
-			NativeArtifactOutput: nativeArtifactRaw, LogServiceStats: logServiceStatsFrom(wr)}
+			NativeArtifactOutput: nativeArtifactRaw, GitCloneMetadata: gitCloneMetadata,
+			LogServiceStats: logServiceStatsFrom(wr)}
 
 		if stepErr == nil && state.ExitCode == 0 && ffEnabled {
 			logrus.WithContext(ctx).WithField("id", r.ID).Infoln("ANNOTATIONS: scheduling annotations post")
@@ -205,10 +209,12 @@ func (e *StepExecutor) StartStepWithStatusUpdate(ctx context.Context, r *api.Sta
 			wr = getLogStreamWriter(r)
 			state, outputs, envs, artifact, outputV2, telemetryData, optimizationState, stepErr := e.executeStep(r, wr)
 			nativeArtifactRaw, artifactVars := readNativeArtifact(r.ID, artifactLookupEnvs(e.engine.GetPipelineEnvs(), r.Envs))
+			gitCloneMetadata := readGitCloneMetadata(r.ID)
 			outputs = mergeArtifactVars(outputs, artifactVars)
 			status := StepStatus{Status: Complete, State: state, StepErr: stepErr, Outputs: outputs, Envs: envs,
 				Artifact: artifact, OutputV2: outputV2, OptimizationState: optimizationState, TelemetryData: telemetryData,
-				NativeArtifactOutput: nativeArtifactRaw, LogServiceStats: logServiceStatsFrom(wr)}
+				NativeArtifactOutput: nativeArtifactRaw, GitCloneMetadata: gitCloneMetadata,
+				LogServiceStats: logServiceStatsFrom(wr)}
 			pollResponse := convertStatus(status)
 			if stepErr == nil && state.ExitCode == 0 && ffEnabled {
 				logrus.WithContext(ctx).WithField("id", r.ID).Infoln("ANNOTATIONS: scheduling annotations post")
@@ -685,6 +691,7 @@ func convertStatus(status StepStatus) *api.PollStepResponse { //nolint:gocritic
 		OptimizationState:    status.OptimizationState,
 		TelemetryData:        status.TelemetryData,
 		NativeArtifactOutput: status.NativeArtifactOutput,
+		GitCloneMetadata:     status.GitCloneMetadata,
 		LogServiceStats:      status.LogServiceStats,
 	}
 
@@ -775,6 +782,90 @@ func readNativeArtifact(stepID string, envs map[string]string) (rawJSON string, 
 	return rawJSON, vars
 }
 
+const (
+	gitCloneMetadataFileSuffix = "-git-clone-metadata.json"
+	// Receipt JSON is a handful of fields (URL, SHA, branch). Anything larger
+	// is treated as invalid so a junk file cannot inflate engine memory.
+	maxGitCloneMetadataBytes = 64 << 10
+)
+
+// gitCloneMetadataHostPath is the engine-owned receipt path on the host:
+
+func gitCloneMetadataHostPath(stepID string) (string, bool) {
+	if stepID == "" || stepID != filepath.Base(stepID) {
+		return "", false
+	}
+	shared := filepath.Clean(pipeline.GetSharedVolPath())
+	path := filepath.Clean(filepath.Join(shared, stepID+gitCloneMetadataFileSuffix))
+	if !pathIsUnder(shared, path) {
+		return "", false
+	}
+	return path, true
+}
+
+func pathIsUnder(root, path string) bool {
+	rel, err := filepath.Rel(filepath.Clean(root), filepath.Clean(path))
+	if err != nil {
+		return false
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator))
+}
+
+// removeStaleGitCloneMetadata drops a leftover receipt from a previous
+// execution of this step ID, so a run that writes nothing cannot surface
+// stale metadata.
+func removeStaleGitCloneMetadata(stepID string) {
+	if path, ok := gitCloneMetadataHostPath(stepID); ok {
+		_ = os.Remove(path)
+	}
+}
+
+// injectGitCloneMetadataFileEnv always sets HARNESS_GIT_CLONE_METADATA_FILE to
+// the engine-owned path (container-visible via PathConverter). A preset env
+// from the step request is overwritten so the producer cannot aim the host
+// reader at an arbitrary file.
+func injectGitCloneMetadataFileEnv(step *spec.Step) {
+	path, ok := gitCloneMetadataHostPath(step.ID)
+	if !ok {
+		return
+	}
+	if step.Envs == nil {
+		step.Envs = map[string]string{}
+	}
+	step.Envs["HARNESS_GIT_CLONE_METADATA_FILE"] = engine.PathConverter(path)
+}
+
+// readGitCloneMetadata reads the raw JSON the drone-git image wrote at the
+// engine-owned path (repo URL + commit SHA) and returns it unparsed — parsing
+// happens on the manager. Returns "" when the step did not write clone
+// metadata, the path escapes the shared volume, the file is not a regular
+// file within maxGitCloneMetadataBytes, or it is unreadable. The file is
+// removed after the attempt; the returned string is what later polls use.
+// Never uses HARNESS_GIT_CLONE_METADATA_FILE as a host path.
+func readGitCloneMetadata(stepID string) string {
+	path, ok := gitCloneMetadataHostPath(stepID)
+	if !ok {
+		return ""
+	}
+	defer os.Remove(path) //nolint:errcheck
+
+	// Check and read one descriptor, so the path cannot be swapped between them.
+	f, err := openRegularNoFollow(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || info.Size() <= 0 || info.Size() > maxGitCloneMetadataBytes {
+		return ""
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxGitCloneMetadataBytes+1))
+	if err != nil || int64(len(data)) > maxGitCloneMetadataBytes {
+		return ""
+	}
+	return string(data)
+}
+
 // mergeArtifactVars merges artifactVars into outputs and returns the result.
 func mergeArtifactVars(outputs, artifactVars map[string]string) map[string]string {
 	if len(artifactVars) == 0 {
@@ -825,6 +916,7 @@ func convertPollResponseWithErrorDetails(r *api.PollStepResponse, envs map[strin
 			OptimizationState:      r.OptimizationState,
 			TelemetryData:          r.TelemetryData,
 			NativeArtifactOutput:   r.NativeArtifactOutput,
+			GitCloneMetadata:       r.GitCloneMetadata,
 			LogServiceStats:        r.LogServiceStats,
 		}
 	}
@@ -838,6 +930,7 @@ func convertPollResponseWithErrorDetails(r *api.PollStepResponse, envs map[strin
 			TelemetryData:          r.TelemetryData,
 			ErrorDetails:           errorDetails,
 			NativeArtifactOutput:   r.NativeArtifactOutput,
+			GitCloneMetadata:       r.GitCloneMetadata,
 			LogServiceStats:        r.LogServiceStats,
 		}
 	}
@@ -847,6 +940,7 @@ func convertPollResponseWithErrorDetails(r *api.PollStepResponse, envs map[strin
 		OptimizationState:      r.OptimizationState,
 		ErrorDetails:           errorDetails,
 		NativeArtifactOutput:   r.NativeArtifactOutput,
+		GitCloneMetadata:       r.GitCloneMetadata,
 		LogServiceStats:        r.LogServiceStats,
 	}
 }

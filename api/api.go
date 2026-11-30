@@ -209,6 +209,7 @@ type (
 		OptimizationState    string               `json:"optimization_state,omitempty"`
 		TelemetryData        *types.TelemetryData `json:"telemetry_data,omitempty"`
 		NativeArtifactOutput string               `json:"native_artifact_output,omitempty"`
+		GitCloneMetadata     string               `json:"git_clone_metadata,omitempty"`
 		LogServiceStats      *LogServiceStats     `json:"log_service_stats,omitempty"`
 		ErrorDetails         *ErrorDetails        `json:"error_details,omitempty"`
 	}
@@ -371,6 +372,7 @@ type (
 		TelemetryData                *types.TelemetryData   `json:"telemetry_data,omitempty"`
 		ErrorDetails                 *ErrorDetails          `json:"error_details,omitempty"`
 		NativeArtifactOutput         string                 `json:"native_artifact_output,omitempty"`
+		GitCloneMetadata             string                 `json:"git_clone_metadata,omitempty"`
 		TaskExecutionStartedAtMillis int64                  `json:"task_execution_started_at_millis,omitempty"`
 		LogServiceStats              *LogServiceStats       `json:"log_service_stats,omitempty"`
 	}
