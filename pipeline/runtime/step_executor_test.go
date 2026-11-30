@@ -308,7 +308,7 @@ func writeGitCloneReceipt(t *testing.T, stepID, content string) {
 	t.Helper()
 	path := gitCloneReceiptPath(stepID)
 	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
-	require.NoError(t, os.WriteFile(path, []byte(content), 0o644))
+	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
 	t.Cleanup(func() { _ = os.Remove(path) })
 }
 
@@ -344,7 +344,7 @@ func TestReadGitCloneMetadata_DoesNotParse(t *testing.T) {
 
 func TestReadGitCloneMetadata_IgnoresEnvPathOutsideSharedVol(t *testing.T) {
 	custom := filepath.Join(t.TempDir(), "custom-receipt.json")
-	require.NoError(t, os.WriteFile(custom, []byte(sampleGitCloneReceipt), 0o644))
+	require.NoError(t, os.WriteFile(custom, []byte(sampleGitCloneReceipt), 0o600))
 	assert.Empty(t, readGitCloneMetadata("gc-custom"))
 }
 
@@ -357,7 +357,7 @@ func TestReadGitCloneMetadata_RejectsSymlink(t *testing.T) {
 	initPipelineState(t)
 	require.NoError(t, os.MkdirAll(pipeline.GetSharedVolPath(), 0o755))
 	secret := filepath.Join(t.TempDir(), "host-secret")
-	require.NoError(t, os.WriteFile(secret, []byte("host-secret-bytes"), 0o644))
+	require.NoError(t, os.WriteFile(secret, []byte("host-secret-bytes"), 0o600))
 	link := gitCloneReceiptPath("gc-symlink")
 	if err := os.Symlink(secret, link); err != nil {
 		t.Skipf("symlinks not permitted: %v", err)
@@ -377,7 +377,7 @@ func TestReadGitCloneMetadata_RejectsNamedPipe(t *testing.T) {
 	// The shared path is fixed, so clear anything an interrupted run left behind.
 	_ = os.Remove(path)
 	t.Cleanup(func() { _ = os.Remove(path) })
-	if out, err := exec.Command(mkfifo, path).CombinedOutput(); err != nil {
+	if out, err := exec.CommandContext(t.Context(), mkfifo, path).CombinedOutput(); err != nil {
 		t.Fatalf("mkfifo failed: %v: %s", err, out)
 	}
 	assert.Empty(t, readGitCloneMetadata("gc-fifo"))
@@ -390,7 +390,7 @@ func TestReadGitCloneMetadata_RejectsStepIDPathEscape(t *testing.T) {
 	shared := pipeline.GetSharedVolPath()
 	require.NoError(t, os.MkdirAll(shared, 0o755))
 	escaped := filepath.Clean(filepath.Join(shared, "..", "escape-git-clone-metadata.json"))
-	require.NoError(t, os.WriteFile(escaped, []byte("should-not-be-read"), 0o644))
+	require.NoError(t, os.WriteFile(escaped, []byte("should-not-be-read"), 0o600))
 	t.Cleanup(func() { _ = os.Remove(escaped) })
 	assert.Empty(t, readGitCloneMetadata("../escape"))
 }
@@ -401,7 +401,7 @@ func TestReadGitCloneMetadata_RejectsNestedStepID(t *testing.T) {
 	require.NoError(t, os.MkdirAll(shared, 0o755))
 	outside := t.TempDir()
 	require.NoError(t, os.WriteFile(
-		filepath.Join(outside, "step1"+gitCloneMetadataFileSuffix), []byte("host-secret-bytes"), 0o644))
+		filepath.Join(outside, "step1"+gitCloneMetadataFileSuffix), []byte("host-secret-bytes"), 0o600))
 	link := filepath.Join(shared, "sub")
 	if err := os.Symlink(outside, link); err != nil {
 		t.Skipf("symlinks not permitted: %v", err)
@@ -669,7 +669,7 @@ func TestStartStep_PollIgnoresPresetEnvPathAndReadsEngineOwnedFile(t *testing.T)
 	id := "gc-start-custom"
 	t.Cleanup(func() { _ = os.Remove(gitCloneReceiptPath(id)) })
 	custom := filepath.Join(t.TempDir(), "receipt.json")
-	require.NoError(t, os.WriteFile(custom, []byte(`{"commitSha":"from-preset-env"}`), 0o644))
+	require.NoError(t, os.WriteFile(custom, []byte(`{"commitSha":"from-preset-env"}`), 0o600))
 
 	req := gitCloneWriterStepRequest(t, id, map[string]string{
 		"RECEIPT":                         sampleGitCloneReceipt,
