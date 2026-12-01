@@ -34,9 +34,9 @@ func enable(t *testing.T) {
 
 // recorder is an installer whose steps are recorded in order.
 type recorder struct {
-	events  []string
-	written string
-	inst    installer
+	events     []string
+	credential string
+	inst       installer
 }
 
 func newRecorder() *recorder {
@@ -48,10 +48,11 @@ func newRecorder() *recorder {
 		},
 		lookup:  func(string) (*user.User, error) { return &user.User{Uid: "10", Gid: "20"}, nil },
 		resolve: func(string) ([]string, error) { return []string{"172.16.0.11"}, nil },
-		start: func(host string, port, uid, gid int) (int, error) {
+		start: func(host string, port, uid, gid int, credential string) (int, error) {
 			if port != 3128 || uid != 10 || gid != 20 {
 				return 0, errors.New("unexpected start arguments")
 			}
+			r.credential = credential
 			r.events = append(r.events, "start "+host)
 			return startedPID, nil
 		},
@@ -62,15 +63,7 @@ func newRecorder() *recorder {
 			r.events = append(r.events, "ready")
 			return nil
 		},
-		stop: func() { r.events = append(r.events, "stop") },
-		write: func(content string, gid int) error {
-			if gid != 20 {
-				return errors.New("unexpected gid")
-			}
-			r.written = content
-			r.events = append(r.events, "write")
-			return nil
-		},
+		stop:   func() { r.events = append(r.events, "stop") },
 		iface:  func() (string, error) { return "eth0", nil },
 		sysctl: func(string) (string, error) { return "0", nil },
 	}
@@ -99,8 +92,8 @@ func TestInstallDoesNotPassTheCredentialToCommands(t *testing.T) {
 	if err := r.inst.install(context.Background(), testProxy); err != nil {
 		t.Fatal(err)
 	}
-	if r.written != "acct:secret" {
-		t.Fatalf("written = %q", r.written)
+	if r.credential != "acct:secret" {
+		t.Fatalf("the sidecar was started with credential %q", r.credential)
 	}
 	for _, e := range r.events {
 		if strings.Contains(e, "secret") || strings.Contains(e, "acct") {
@@ -120,7 +113,7 @@ func TestInstallStartsAndWaitsForTheSidecarBeforeTheRules(t *testing.T) {
 	if err := r.inst.install(context.Background(), testProxy); err != nil {
 		t.Fatal(err)
 	}
-	order := []int{r.index("stop"), r.index("write"), r.index("start"), r.index("ready"), r.index("run ")}
+	order := []int{r.index("stop"), r.index("start"), r.index("ready"), r.index("run ")}
 	for i := 1; i < len(order); i++ {
 		if order[i-1] < 0 || order[i] < order[i-1] {
 			t.Fatalf("steps out of order: %v", r.events)
@@ -170,14 +163,14 @@ func TestInstallRemovesAPartialRedirectOnFailure(t *testing.T) {
 	}
 }
 
-// A failed credential write or sidecar start after the old sidecar was stopped
+// A failed sidecar start after the old sidecar was stopped
 // must not leave the earlier stage's redirect pointing at nothing, nor the
 // installed state set.
 func TestInstallFailureClearsAnEarlierInstall(t *testing.T) {
 	enable(t)
 	setActive("172.16.0.11", 3128)
 	r := newRecorder()
-	r.inst.write = func(string, int) error { return errors.New("disk full") }
+	r.inst.start = func(string, int, int, int, string) (int, error) { return 0, errors.New("cannot start") }
 	if err := r.inst.install(context.Background(), testProxy); err == nil {
 		t.Fatal("install succeeded")
 	}
@@ -238,8 +231,8 @@ func TestInstallFailureBeforeAnythingIsInstalledClearsAnEarlierInstall(t *testin
 			if r.index("stop") < 0 || r.index("run iptables -w 5 -t nat -X HARNESS_EGRESS") < 0 {
 				t.Fatalf("the earlier sidecar and rules were left behind: %v", r.events)
 			}
-			if r.index("write") >= 0 || r.index("start") >= 0 {
-				t.Fatalf("a failure before the install still wrote or started something: %v", r.events)
+			if r.index("start") >= 0 {
+				t.Fatalf("a failure before the install still started the sidecar: %v", r.events)
 			}
 		})
 	}

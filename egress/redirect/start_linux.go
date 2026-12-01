@@ -8,6 +8,7 @@
 package redirect
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -44,19 +45,52 @@ func DialControl(_, _ string, raw syscall.RawConn) error {
 	return sockErr
 }
 
-func startSidecar(host string, port, uid, gid int) (int, error) {
+// credentialPipe returns the read end of a pipe that already holds credential
+// and whose write end is closed. The sidecar reads it to the end, so nothing
+// waits on a writer, and the credential is in no file and no environment
+// variable. The pipe buffer holds far more than a credential, so the write does
+// not block.
+func credentialPipe(credential string) (*os.File, error) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		return nil, err
+	}
+	_, writeErr := w.WriteString(credential + "\n")
+	closeErr := w.Close()
+	if writeErr != nil || closeErr != nil {
+		_ = r.Close()
+		return nil, errors.Join(writeErr, closeErr)
+	}
+	return r, nil
+}
+
+func startSidecar(host string, port, uid, gid int, credential string) (int, error) {
 	binary, err := os.Executable()
 	if err != nil {
 		return 0, err
 	}
-	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, authFileMode)
+	// The pid file lives here. Only root needs the directory: the sidecar gets
+	// everything it needs from its arguments, its environment and the pipe.
+	if err := os.MkdirAll(stateDir, dirMode); err != nil {
+		return 0, err
+	}
+	credentialFile, err := credentialPipe(credential)
+	if err != nil {
+		return 0, err
+	}
+	// This process's copy of the read end is not needed once the sidecar has its
+	// own.
+	defer credentialFile.Close()
+	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, logMode)
 	if err != nil {
 		return 0, err
 	}
 	// The sidecar is this binary's subcommand, so the VM has one file to download.
 	cmd := exec.Command(binary, sidecar.ProcessName) //nolint:gosec // this executable, not user input
+	// ExtraFiles start at descriptor 3, so the pipe is the sidecar's descriptor 3.
+	cmd.ExtraFiles = []*os.File{credentialFile}
 	cmd.Env = []string{
-		"PROXY_AUTH_FILE=" + authFile,
+		"PROXY_AUTH_FD=3",
 		"UPSTREAM_PROXY_HOST=" + host,
 		"UPSTREAM_PROXY_PORT=" + strconv.Itoa(port),
 		"PATH=/usr/sbin:/usr/bin:/sbin:/bin",

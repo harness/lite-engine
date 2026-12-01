@@ -16,7 +16,7 @@ import (
 // itself is not installed off Linux.
 func DialControl(string, string, syscall.RawConn) error { return nil }
 
-func startSidecar(string, int, int, int) (int, error) {
+func startSidecar(string, int, int, int, string) (int, error) {
 	return 0, errors.New("egress sidecar redirect is only supported on linux")
 }
 
