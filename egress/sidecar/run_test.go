@@ -9,7 +9,7 @@ import "testing"
 
 func TestRunRequiresConfiguration(t *testing.T) {
 	t.Setenv(envProxyAuth, "")
-	t.Setenv(envProxyAuthFile, "")
+	t.Setenv(envProxyAuthFD, "")
 	t.Setenv(envProxyHost, "")
 	if err := Run(); err == nil {
 		t.Fatal("Run succeeded without a proxy host or credential")
