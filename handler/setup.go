@@ -166,10 +166,7 @@ func HandleSetup(engine *engine.Engine) http.HandlerFunc { //nolint:gocyclo,funl
 		}
 		collector := osstats.New(context.Background(), statsInterval, logProcess)
 
-		if s.EgressPolicy != nil {
-			redirect.ScrubFor(s.Envs, s.EgressPolicy.ProxyURL, pcCfg.Enabled, s.EgressPolicy.SidecarEnabled)
-		}
-		setProxyEnvs(s.Envs)
+		applyProxyEnvs(&s, pcCfg.Enabled)
 		setHarnessEnvs(s.Envs)
 
 		if val, ok := s.Envs[dualLoggingEnvVar]; ok && val == "true" {
@@ -300,6 +297,20 @@ func getDockerSockVolume() *spec.Volume {
 			ID:   "docker",
 		},
 	}
+}
+
+// applyProxyEnvs prepares the stage's proxy variables. A stage that uses the
+// egress redirect has the credential taken out of the fleet proxy URL its steps
+// get, and lite-engine does not export that URL to its own process: its own
+// calls dial directly once the redirect is in place, and before that they must
+// not be sent to the proxy without a credential.
+func applyProxyEnvs(s *api.SetupRequest, privateConnectivity bool) {
+	processEnvs := s.Envs
+	if s.EgressPolicy != nil {
+		redirect.ScrubFor(s.Envs, s.EgressPolicy.ProxyURL, privateConnectivity, s.EgressPolicy.SidecarEnabled)
+		processEnvs = redirect.ProcessEnvFor(s.Envs, s.EgressPolicy.ProxyURL, privateConnectivity, s.EgressPolicy.SidecarEnabled)
+	}
+	setProxyEnvs(processEnvs)
 }
 
 func setProxyEnvs(environment map[string]string) {

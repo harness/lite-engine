@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -102,6 +103,32 @@ func ScrubFor(env map[string]string, proxyURL string, privateConnectivity, sidec
 	if host, port, err := parseProxy(proxyURL); err == nil {
 		scrubProxy(env, host, port)
 	}
+}
+
+// ProcessEnvFor returns the variables lite-engine takes for its own process from
+// a stage's envs. For a stage that will use the redirect it leaves out the proxy
+// URLs that point at the fleet proxy. That proxy is for the build, not for
+// lite-engine: once the redirect is installed its own calls dial directly, and
+// ScrubFor has already taken the credential out of these values, so exporting
+// them would send lite-engine's calls, such as opening the log stream before
+// Install runs, to the proxy with no credential and get a 407. Any other stage
+// gets env as it is. env is not modified.
+func ProcessEnvFor(env map[string]string, proxyURL string, privateConnectivity, sidecarEnabled bool) map[string]string {
+	if !sidecarEnabled || !Applies(proxyURL, privateConnectivity) {
+		return env
+	}
+	host, port, err := parseProxy(proxyURL)
+	if err != nil {
+		return env
+	}
+	out := make(map[string]string, len(env))
+	for name, value := range env {
+		if slices.Contains(proxyURLEnvNames, name) && isFleetProxy(value, host, port) {
+			continue
+		}
+		out[name] = value
+	}
+	return out
 }
 
 // scrubProxy keeps a tool that honors a proxy variable on the proxy, so ports

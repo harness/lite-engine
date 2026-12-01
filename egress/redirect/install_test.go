@@ -436,6 +436,49 @@ func TestScrubForOnlyWhenTheStageUsesTheRedirect(t *testing.T) {
 	}
 }
 
+func TestProcessEnvForLeavesOutTheFleetProxyOnlyWhenTheStageUsesTheRedirect(t *testing.T) {
+	const url = "http://acct:secret@172.16.0.11:3128"
+	env := func() map[string]string {
+		return map[string]string{
+			"HTTPS_PROXY": url,
+			"http_proxy":  bareProxy,
+			"all_proxy":   "http://proxy.corp:8080",
+			"NO_PROXY":    "localhost",
+			"FOO":         "bar",
+		}
+	}
+
+	// The redirect is off: the process takes everything.
+	if got := ProcessEnvFor(env(), url, false, true); len(got) != len(env()) {
+		t.Fatalf("ProcessEnvFor dropped variables while the redirect is off: %v", got)
+	}
+
+	enable(t)
+	in := env()
+	got := ProcessEnvFor(in, url, false, true)
+	want := map[string]string{"all_proxy": "http://proxy.corp:8080", "NO_PROXY": "localhost", "FOO": "bar"}
+	if len(got) != len(want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	for name, value := range want {
+		if got[name] != value {
+			t.Fatalf("got %v, want %v", got, want)
+		}
+	}
+	if len(in) != len(env()) {
+		t.Fatalf("ProcessEnvFor changed its input: %v", in)
+	}
+
+	for name, args := range map[string][2]bool{"private connectivity": {true, true}, "no sidecar asked": {false, false}} {
+		if got := ProcessEnvFor(env(), url, args[0], args[1]); len(got) != len(env()) {
+			t.Fatalf("%s: ProcessEnvFor dropped variables: %v", name, got)
+		}
+	}
+	if got := ProcessEnvFor(env(), "http://:3128", false, true); len(got) != len(env()) {
+		t.Fatalf("an invalid proxy URL dropped variables: %v", got)
+	}
+}
+
 func TestScrubProcessProxyKeepsTheAddress(t *testing.T) {
 	t.Setenv("HTTPS_PROXY", "http://acct:secret@172.16.0.11:3128")
 	t.Setenv("http_proxy", "http://proxy.corp:8080")

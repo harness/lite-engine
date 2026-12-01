@@ -9,6 +9,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/sirupsen/logrus"
@@ -217,4 +218,83 @@ func TestSyncSystemClock_SkipsEntirelyWhenDisabledViaEnvVar(t *testing.T) {
 	})
 
 	require.Contains(t, output, "clock sync disabled")
+}
+
+const (
+	// redirectOS is the only OS the egress redirect runs on.
+	redirectOS = "linux"
+
+	testFleetProxy       = "http://acct:secret@172.16.0.11:3128"
+	testBareFleetProxy   = "http://172.16.0.11:3128"
+	testCustomerProxyURL = "http://proxy.corp:8080"
+)
+
+// holdProxyEnvs restores the process proxy variables after a test.
+func holdProxyEnvs(t *testing.T, values map[string]string) {
+	t.Helper()
+	for _, name := range []string{"http_proxy", "https_proxy", "no_proxy", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY"} {
+		t.Setenv(name, values[name])
+	}
+}
+
+// With the redirect in use, the steps get the bare proxy address, and
+// lite-engine's own process neither takes the proxy from the stage nor loses
+// what it already had. It still takes NO_PROXY.
+func TestApplyProxyEnvsKeepsTheFleetProxyOutOfTheProcess(t *testing.T) {
+	if runtime.GOOS != redirectOS {
+		t.Skip("the redirect is only used on Linux")
+	}
+	t.Setenv("CI_EGRESS_SIDECAR", "true")
+	holdProxyEnvs(t, map[string]string{"HTTPS_PROXY": testFleetProxy})
+
+	s := &api.SetupRequest{}
+	s.Envs = map[string]string{
+		"HTTPS_PROXY": testFleetProxy,
+		"http_proxy":  testFleetProxy,
+		"NO_PROXY":    "localhost",
+	}
+	s.EgressPolicy = &api.EgressPolicy{ProxyURL: testFleetProxy, SidecarEnabled: true}
+
+	applyProxyEnvs(s, false)
+
+	require.Equal(t, testBareFleetProxy, s.Envs["HTTPS_PROXY"], "steps get the bare address")
+	require.Equal(t, testBareFleetProxy, s.Envs["http_proxy"], "steps get the bare address")
+	require.Equal(t, testFleetProxy, os.Getenv("HTTPS_PROXY"), "the process kept what it had")
+	require.Empty(t, os.Getenv("http_proxy"), "the process did not take the proxy from the stage")
+	require.Equal(t, "localhost", os.Getenv("NO_PROXY"))
+}
+
+// Without the sidecar, or for a customer proxy, the process takes the stage's
+// proxy variables as it always did.
+func TestApplyProxyEnvsExportsTheProxyWhenTheRedirectIsNotUsed(t *testing.T) {
+	if runtime.GOOS == redirectOS {
+		t.Setenv("CI_EGRESS_SIDECAR", "true")
+	}
+	cases := map[string]struct {
+		policy   *api.EgressPolicy
+		httpsEnv string
+	}{
+		"stage did not ask for the sidecar": {
+			policy:   &api.EgressPolicy{ProxyURL: testFleetProxy},
+			httpsEnv: testFleetProxy,
+		},
+		"no egress policy": {httpsEnv: testFleetProxy},
+		"customer proxy": {
+			policy:   &api.EgressPolicy{ProxyURL: testFleetProxy, SidecarEnabled: true},
+			httpsEnv: testCustomerProxyURL,
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			holdProxyEnvs(t, nil)
+			s := &api.SetupRequest{}
+			s.EgressPolicy = tc.policy
+			s.Envs = map[string]string{"HTTPS_PROXY": tc.httpsEnv, "NO_PROXY": "localhost"}
+
+			applyProxyEnvs(s, false)
+
+			require.Equal(t, tc.httpsEnv, os.Getenv("HTTPS_PROXY"))
+			require.Equal(t, "localhost", os.Getenv("NO_PROXY"))
+		})
+	}
 }
