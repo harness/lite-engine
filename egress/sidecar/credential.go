@@ -9,13 +9,21 @@ import (
 	"bytes"
 	"encoding/base64"
 	"errors"
+	"io"
 	"os"
 	"strings"
 )
 
+// maxCredentialBytes bounds what is read from the descriptor. A credential is a
+// few dozen bytes; a launcher that hands over something large has a bug, and the
+// sidecar should not buffer it.
+const maxCredentialBytes = 4096
+
 // ErrCredentialIncomplete means the credential is missing, has no colon, or has
 // an empty username or password. The message never includes the credential.
 var ErrCredentialIncomplete = errors.New("proxy credential missing or incomplete")
+
+var errCredentialTooLarge = errors.New("proxy credential is too large")
 
 // validateCredential checks a "user:password" credential. The first colon
 // separates the username from the password.
@@ -27,11 +35,24 @@ func validateCredential(raw string) error {
 	return nil
 }
 
-// readCredentialFile reads the credential once, ignoring surrounding whitespace.
-func readCredentialFile(path string) (string, error) {
-	b, err := os.ReadFile(path)
+// readCredentialFD reads the credential once from an inherited descriptor,
+// ignoring surrounding whitespace, and closes the descriptor. The launcher
+// writes the credential into a pipe and closes its end before it starts this
+// process, so the read returns at once. If the other end were still open, the
+// read would wait for it, so only a pipe the launcher has finished with belongs
+// here. An error never includes the credential.
+func readCredentialFD(fd int) (string, error) {
+	f := os.NewFile(uintptr(fd), "proxy-auth")
+	if f == nil {
+		return "", errProxyAuthFDInvalid
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, maxCredentialBytes+1))
 	if err != nil {
 		return "", err
+	}
+	if len(b) > maxCredentialBytes {
+		return "", errCredentialTooLarge
 	}
 	raw := string(bytes.TrimSpace(b))
 	if err := validateCredential(raw); err != nil {

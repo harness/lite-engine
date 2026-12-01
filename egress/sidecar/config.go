@@ -34,17 +34,22 @@ const (
 
 	maxPort = 65535
 
-	envProxyAuth     = "PROXY_AUTH"
-	envProxyAuthFile = "PROXY_AUTH_FILE"
-	envProxyHost     = "UPSTREAM_PROXY_HOST"
-	envProxyPort     = "UPSTREAM_PROXY_PORT"
-	envListenAddr    = "LISTEN_ADDR"
-	envListenPort    = "LISTEN_PORT"
-	envIdleTimeout   = "IDLE_TIMEOUT"
+	envProxyAuth   = "PROXY_AUTH"
+	envProxyAuthFD = "PROXY_AUTH_FD"
+	envProxyHost   = "UPSTREAM_PROXY_HOST"
+	envProxyPort   = "UPSTREAM_PROXY_PORT"
+	envListenAddr  = "LISTEN_ADDR"
+	envListenPort  = "LISTEN_PORT"
+	envIdleTimeout = "IDLE_TIMEOUT"
+
+	// firstExtraFD is the lowest descriptor a launcher can pass: 0, 1 and 2 are
+	// the standard streams.
+	firstExtraFD = 3
 )
 
 var (
 	errProxyHostRequired  = errors.New(envProxyHost + " is required")
+	errProxyAuthFDInvalid = errors.New(envProxyAuthFD + " is invalid")
 	errProxyPortInvalid   = errors.New(envProxyPort + " is invalid")
 	errListenPortInvalid  = errors.New(envListenPort + " is invalid")
 	errIdleTimeoutInvalid = errors.New(envIdleTimeout + " is invalid")
@@ -140,8 +145,10 @@ func ConfigFromEnv() (Config, error) {
 	}, nil
 }
 
-// credentialFromEnv reads PROXY_AUTH, or the file named by PROXY_AUTH_FILE. The
-// file is the production path. PROXY_AUTH exists for the POC and for tests.
+// credentialFromEnv reads PROXY_AUTH, or the descriptor numbered by
+// PROXY_AUTH_FD. The descriptor is the production path: the launcher passes the
+// read end of a pipe, so the credential is in no file and no environment
+// variable. PROXY_AUTH exists for the POC and for tests.
 func credentialFromEnv() (string, error) {
 	if raw := os.Getenv(envProxyAuth); raw != "" {
 		if err := validateCredential(raw); err != nil {
@@ -149,11 +156,15 @@ func credentialFromEnv() (string, error) {
 		}
 		return raw, nil
 	}
-	path := os.Getenv(envProxyAuthFile)
-	if path == "" {
+	raw := os.Getenv(envProxyAuthFD)
+	if raw == "" {
 		return "", ErrCredentialIncomplete
 	}
-	return readCredentialFile(path)
+	fd, err := strconv.Atoi(raw)
+	if err != nil || fd < firstExtraFD {
+		return "", errProxyAuthFDInvalid
+	}
+	return readCredentialFD(fd)
 }
 
 func portFromEnv(name string, fallback int, invalid error) (int, error) {
