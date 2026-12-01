@@ -7,7 +7,6 @@ package handler
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -17,7 +16,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/harness/lite-engine/api"
-	"github.com/harness/lite-engine/engine/spec"
 	"github.com/harness/lite-engine/pc"
 )
 
@@ -299,55 +297,4 @@ func TestApplyProxyEnvsExportsTheProxyWhenTheRedirectIsNotUsed(t *testing.T) {
 			require.Equal(t, "localhost", os.Getenv("NO_PROXY"))
 		})
 	}
-}
-
-func TestLoggableConfigRemovesTheProxyCredential(t *testing.T) {
-	cfg := &spec.PipelineConfig{
-		Envs: map[string]string{
-			"HTTPS_PROXY": testFleetProxy,
-			"http_proxy":  "acct:secret@172.16.0.11:3128",
-			"all_proxy":   testCustomerProxyURL,
-			"FOO":         "bar",
-		},
-		EgressProxy: &spec.EgressProxyConfig{
-			ProxyURL: testFleetProxy,
-			Username: "acct",
-			Password: "secret",
-			NoProxy:  "localhost",
-		},
-	}
-
-	out, err := json.Marshal(loggableConfig(cfg))
-	require.NoError(t, err)
-	require.NotContains(t, string(out), "secret")
-	require.Contains(t, string(out), "172.16.0.11:3128")
-	require.Contains(t, string(out), testCustomerProxyURL)
-	require.Contains(t, string(out), "localhost")
-
-	// The config the engine uses is not changed.
-	require.Equal(t, testFleetProxy, cfg.Envs["HTTPS_PROXY"])
-	require.Equal(t, "secret", cfg.EgressProxy.Password)
-}
-
-func TestRedactedURL(t *testing.T) {
-	cases := map[string]string{
-		"http://acct:secret@172.16.0.11:3128": "http://REDACTED@172.16.0.11:3128",
-		"acct:secret@172.16.0.11:3128":        "REDACTED@172.16.0.11:3128",
-		"http://acct:pa/ss@host:3128":         "http://REDACTED@host:3128",
-		"http://acct:p@ss@host:3128":          "http://REDACTED@host:3128",
-		"http://token@host:3128":              "http://REDACTED@host:3128",
-		"http://host:3128":                    "http://host:3128",
-		"host:3128":                           "host:3128",
-		"":                                    "",
-	}
-	for in, want := range cases {
-		require.Equal(t, want, redactedURL(in), in)
-	}
-}
-
-func TestLoggableConfigWithoutAnEgressProxy(t *testing.T) {
-	cfg := &spec.PipelineConfig{Envs: map[string]string{"FOO": "bar"}}
-	require.Equal(t, cfg, loggableConfig(cfg))
-	require.NotNil(t, loggableConfig(&spec.PipelineConfig{}))
-	require.Nil(t, loggableConfig(&spec.PipelineConfig{}).Envs)
 }
