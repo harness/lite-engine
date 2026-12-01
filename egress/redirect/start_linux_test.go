@@ -9,6 +9,8 @@ package redirect
 
 import (
 	"context"
+	"io"
+	"os"
 	"os/exec"
 	"strings"
 	"testing"
@@ -55,5 +57,55 @@ func TestWaitListeningFailsAtOnceWhenTheSidecarExits(t *testing.T) {
 	}
 	if elapsed := time.Since(start); elapsed >= readyTimeout {
 		t.Fatalf("waitListening took %s, want an immediate failure", elapsed)
+	}
+}
+
+// The sidecar reads the credential to the end, so the pipe must already hold it
+// with the write end closed. A read that returned only on a writer would hang.
+func TestCredentialPipeHoldsTheCredentialWithTheWriterClosed(t *testing.T) {
+	r, err := credentialPipe("acct:secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = r.Close() })
+
+	done := make(chan string, 1)
+	go func() {
+		b, _ := io.ReadAll(r)
+		done <- string(b)
+	}()
+	select {
+	case got := <-done:
+		if got != "acct:secret\n" {
+			t.Fatalf("pipe held %q", got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("reading the credential pipe did not end: the write end is still open")
+	}
+}
+
+// The child sees the pipe as descriptor 3, which is the number the launcher
+// puts in PROXY_AUTH_FD, and the credential is not in its environment.
+func TestCredentialPipeReachesAChildAsDescriptor3(t *testing.T) {
+	r, err := credentialPipe("acct:secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+
+	cmd := exec.Command("sh", "-c", "cat <&3") //nolint:gosec // fixed test command
+	cmd.ExtraFiles = []*os.File{r}
+	cmd.Env = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "PROXY_AUTH_FD=3"}
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(out) != "acct:secret\n" {
+		t.Fatalf("child read %q from descriptor 3", out)
+	}
+	for _, e := range cmd.Env {
+		if strings.Contains(e, "secret") {
+			t.Fatalf("the credential is in the child's environment: %s", e)
+		}
 	}
 }

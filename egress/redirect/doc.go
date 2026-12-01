@@ -10,10 +10,11 @@
 // ports 80 and 443 is redirected to the sidecar. A proxy environment variable
 // that points at the fleet proxy loses its credential but keeps the proxy
 // address, so ports the redirect does not cover are still proxied, and the
-// sidecar adds the credential. The credential is written to a root-owned file.
-// Neither this package nor the sidecar places it in an environment variable or
-// writes it to a log. The sidecar is this binary's egress-sidecar command. It is started, and confirmed to hold its
-// port, before the rules go in.
+// sidecar adds the credential. The credential reaches the sidecar on a pipe, so
+// it is in no file. Neither this package nor the sidecar places it in an
+// environment variable or writes it to a log. The sidecar is this binary's
+// egress-sidecar command. It is started, and confirmed to hold its port, before
+// the rules go in.
 // IPv6 is disabled while the redirect is installed, because the rules are IPv4
 // only, and Remove puts the previous setting back.
 // Private-connectivity stages call Remove and get no redirect.
@@ -49,7 +50,7 @@
 // makes a tool that ignores its proxy settings go through the proxy anyway. That
 // holds for host processes and for containers on the default bridge network,
 // whose traffic the rules also cover, as long as they do not have root on the
-// VM itself. A step that does can read the credential file, flush the rules, or
+// VM itself. A step that does can read the sidecar's memory, flush the rules, or
 // set the socket mark that exempts lite-engine's own connections from them. That
 // means host networking, the Docker socket mounted, or a privileged container.
 // Such a step can already reach everything the VM can, and the network policy on

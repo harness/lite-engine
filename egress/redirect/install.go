@@ -21,13 +21,12 @@ import (
 )
 
 const (
-	stateDir     = "/run/harness-egress"
-	authFile     = "/run/harness-egress/proxy-auth"
-	authFileMode = 0o640
-	dirMode      = 0o750
-	pidMode      = 0o644
-	pidPath      = "/run/harness-egress/sidecar.pid"
-	logPath      = "/var/log/egress-sidecar.log"
+	stateDir = "/run/harness-egress"
+	dirMode  = 0o750
+	pidMode  = 0o644
+	pidPath  = "/run/harness-egress/sidecar.pid"
+	logPath  = "/var/log/egress-sidecar.log"
+	logMode  = 0o640
 )
 
 // ipv6Saved holds the value of ipv6Sysctl from before the redirect changed it.
@@ -54,10 +53,9 @@ type installer struct {
 	run     execFunc
 	lookup  func(name string) (*user.User, error)
 	resolve func(host string) ([]string, error)
-	start   func(host string, port, uid, gid int) (int, error)
+	start   func(host string, port, uid, gid int, credential string) (int, error)
 	ready   func(ctx context.Context, pid int) error
 	stop    func()
-	write   func(content string, gid int) error
 	iface   func() (string, error)
 	sysctl  func(key string) (string, error)
 }
@@ -70,7 +68,6 @@ func production() installer {
 		start:   startSidecar,
 		ready:   waitListening,
 		stop:    stopSidecar,
-		write:   writeCredential,
 		iface:   defaultInterface,
 		sysctl:  readSysctl,
 	}
@@ -100,7 +97,6 @@ func (i installer) remove(ctx context.Context) error {
 	clearActive()
 	err := runRemove(ctx, removeCommands(), i.run)
 	i.stop()
-	_ = os.Remove(authFile)
 	if err != nil {
 		// The redirect is still in place, so IPv6 stays off. The saved value
 		// remains for the next Remove.
@@ -147,11 +143,8 @@ func (i installer) install(ctx context.Context, proxy Proxy) (err error) {
 	return nil
 }
 
-func (i installer) apply(ctx context.Context, plan *Plan, content, host string, port, uid, gid int) error {
-	if err := i.write(content, gid); err != nil {
-		return err
-	}
-	if err := i.launch(ctx, host, port, uid, gid); err != nil {
+func (i installer) apply(ctx context.Context, plan *Plan, credential, host string, port, uid, gid int) error {
+	if err := i.launch(ctx, host, port, uid, gid, credential); err != nil {
 		return err
 	}
 	// Read the current setting before the rules change it, and only the first
@@ -212,9 +205,10 @@ func readSysctl(key string) (string, error) {
 	return strings.TrimSpace(string(out)), nil
 }
 
-// launch starts the sidecar and waits until it accepts connections.
-func (i installer) launch(ctx context.Context, host string, port, uid, gid int) error {
-	pid, err := i.start(host, port, uid, gid)
+// launch starts the sidecar, which gets the credential on a pipe, and waits
+// until it accepts connections.
+func (i installer) launch(ctx context.Context, host string, port, uid, gid int, credential string) error {
+	pid, err := i.start(host, port, uid, gid, credential)
 	if err != nil {
 		return err
 	}
@@ -284,31 +278,6 @@ func credentialLine(username, password string) (string, error) {
 		return "", errors.New("proxy credential missing or incomplete")
 	}
 	return username + ":" + password, nil
-}
-
-func writeCredential(content string, gid int) error {
-	if err := os.MkdirAll(stateDir, dirMode); err != nil {
-		return err
-	}
-	if err := os.Chown(stateDir, 0, gid); err != nil {
-		return err
-	}
-	file, err := os.OpenFile(authFile, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, authFileMode)
-	if err != nil {
-		return err
-	}
-	_, writeErr := file.WriteString(content + "\n")
-	closeErr := file.Close()
-	if writeErr != nil {
-		return writeErr
-	}
-	if closeErr != nil {
-		return closeErr
-	}
-	if err := os.Chown(authFile, 0, gid); err != nil {
-		return err
-	}
-	return os.Chmod(authFile, authFileMode)
 }
 
 func runAll(ctx context.Context, cmds []Cmd, run execFunc) error {
