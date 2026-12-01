@@ -86,6 +86,7 @@ func startSidecar(host string, port, uid, gid int, credential string) (int, erro
 		return 0, err
 	}
 	// The sidecar is this binary's subcommand, so the VM has one file to download.
+	// nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command -- this executable, not user input
 	cmd := exec.Command(binary, sidecar.ProcessName) //nolint:gosec // this executable, not user input
 	// ExtraFiles start at descriptor 3, so the pipe is the sidecar's descriptor 3.
 	cmd.ExtraFiles = []*os.File{credentialFile}
