@@ -109,7 +109,19 @@ func (i installer) remove(ctx context.Context) error {
 	return i.restoreIPv6(ctx)
 }
 
-func (i installer) install(ctx context.Context, proxy Proxy) error {
+func (i installer) install(ctx context.Context, proxy Proxy) (err error) {
+	// A failed install leaves no redirect and no sidecar behind. That includes the
+	// failures that come before anything is installed: a redirect from an earlier
+	// stage on this VM still points at that stage's sidecar and credential, and
+	// the stage that failed must not run behind it.
+	defer func() {
+		if err == nil {
+			return
+		}
+		if removeErr := i.remove(context.WithoutCancel(ctx)); removeErr != nil {
+			logrus.WithError(removeErr).Warnln("egress redirect: could not remove the redirect after a failed install")
+		}
+	}()
 	host, port, err := parseProxy(proxy.URL)
 	if err != nil {
 		return err
@@ -128,9 +140,6 @@ func (i installer) install(ctx context.Context, proxy Proxy) error {
 	}
 	i.stop()
 	if err := i.apply(ctx, &plan, content, host, port, uid, gid); err != nil {
-		// Do not leave a half-installed redirect, or the rules of an earlier
-		// stage pointing at a sidecar that is gone, behind a failed stage.
-		_ = i.remove(context.WithoutCancel(ctx))
 		return err
 	}
 	scrubProcessProxy(host, port)

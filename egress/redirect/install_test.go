@@ -186,6 +186,65 @@ func TestInstallFailureClearsAnEarlierInstall(t *testing.T) {
 	}
 }
 
+// A failure before anything is installed must still remove what an earlier stage
+// left on the VM: those rules point at that stage's sidecar and credential, and
+// the stage that failed must not run behind them.
+func TestInstallFailureBeforeAnythingIsInstalledClearsAnEarlierInstall(t *testing.T) {
+	cases := map[string]struct {
+		proxy Proxy
+		tune  func(r *recorder)
+	}{
+		"proxy URL is invalid": {
+			proxy: Proxy{URL: "http://:3128", Username: "acct", Password: "secret"},
+		},
+		"credential is incomplete": {
+			proxy: Proxy{URL: bareProxy, Username: "acct"},
+		},
+		"proxy does not resolve": {
+			proxy: testProxy,
+			tune: func(r *recorder) {
+				r.inst.resolve = func(string) ([]string, error) { return nil, errors.New("no such host") }
+			},
+		},
+		"sidecar user cannot be created": {
+			proxy: testProxy,
+			tune: func(r *recorder) {
+				r.inst.lookup = func(string) (*user.User, error) { return nil, errors.New("no such user") }
+				record := r.inst.run
+				r.inst.run = func(ctx context.Context, args ...string) error {
+					if args[0] == "useradd" {
+						r.events = append(r.events, "run "+strings.Join(args, " "))
+						return errors.New("useradd failed")
+					}
+					return record(ctx, args...)
+				}
+			},
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			enable(t)
+			setActive("172.16.0.11", 3128)
+			r := newRecorder()
+			if tc.tune != nil {
+				tc.tune(r)
+			}
+			if err := r.inst.install(context.Background(), tc.proxy); err == nil {
+				t.Fatal("install succeeded")
+			}
+			if Active() {
+				t.Fatal("redirect is still active after a failed install")
+			}
+			if r.index("stop") < 0 || r.index("run iptables -w 5 -t nat -X HARNESS_EGRESS") < 0 {
+				t.Fatalf("the earlier sidecar and rules were left behind: %v", r.events)
+			}
+			if r.index("write") >= 0 || r.index("start") >= 0 {
+				t.Fatalf("a failure before the install still wrote or started something: %v", r.events)
+			}
+		})
+	}
+}
+
 func TestRemoveClearsTheActiveState(t *testing.T) {
 	enable(t)
 	r := newRecorder()
