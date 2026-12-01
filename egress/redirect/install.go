@@ -321,6 +321,7 @@ func isAlreadyGone(err error) bool {
 }
 
 func runCommand(ctx context.Context, args ...string) error {
+	// nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command -- args are the fixed iptables plan, not user input
 	cmd := exec.CommandContext(ctx, args[0], args[1:]...) //nolint:gosec // args are the fixed iptables plan, not user input
 	out, err := cmd.CombinedOutput()
 	if err != nil {

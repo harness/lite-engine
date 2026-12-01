@@ -23,5 +23,6 @@ func setProcessName(name string) error {
 	var buf [maxName + 1]byte
 	copy(buf[:], name)
 	// The kernel reads a NUL-terminated string from this pointer.
+	// nosemgrep: go.lang.security.audit.unsafe.use-of-unsafe-block -- prctl needs a raw pointer to a buffer that outlives the call
 	return unix.Prctl(unix.PR_SET_NAME, uintptr(unsafe.Pointer(&buf[0])), 0, 0, 0) //nolint:gosec // the buffer outlives the call
 }
