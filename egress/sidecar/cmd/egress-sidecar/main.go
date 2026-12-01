@@ -4,8 +4,8 @@
 // https://polyformproject.org/wp-content/uploads/2020/05/PolyForm-Free-Trial-1.0.0.txt.
 
 // Command egress-sidecar is the process the hosted Linux image carries.
-// Lite-engine does not start it. CI-26163 does, after it writes the credential
-// and installs the redirect.
+// Lite-engine does not start it. CI-26163 does, after it hands over the
+// credential on a pipe and installs the redirect.
 package main
 
 import (

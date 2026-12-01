@@ -8,7 +8,7 @@
 // proxy into this process, which turns them into credentialed requests for the
 // fleet proxy.
 //
-// Nothing in lite-engine starts it. CI-26163 writes the credential, installs
-// the redirect, and starts the process, so merging this package does not
-// change a build.
+// Nothing in lite-engine starts it. CI-26163 hands over the credential on a
+// pipe, installs the redirect, and starts the process, so merging this package
+// does not change a build.
 package sidecar

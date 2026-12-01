@@ -8,8 +8,6 @@ package sidecar
 import (
 	"encoding/base64"
 	"errors"
-	"os"
-	"path/filepath"
 	"testing"
 )
 
@@ -32,27 +30,6 @@ func TestValidateCredentialRefusesIncomplete(t *testing.T) {
 func TestValidateCredentialSplitsOnFirstColon(t *testing.T) {
 	if err := validateCredential("acct|org:part1:part2"); err != nil {
 		t.Fatalf("validateCredential = %v", err)
-	}
-}
-
-func TestReadCredentialFileTrimsWhitespace(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "proxy-auth")
-	if err := os.WriteFile(path, []byte("  acct|org:value\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	got, err := readCredentialFile(path)
-	if err != nil || got != "acct|org:value" {
-		t.Fatalf("readCredentialFile = %q, %v", got, err)
-	}
-}
-
-func TestReadCredentialFileRefusesEmpty(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "proxy-auth")
-	if err := os.WriteFile(path, []byte("\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := readCredentialFile(path); !errors.Is(err, ErrCredentialIncomplete) {
-		t.Fatalf("error = %v, want ErrCredentialIncomplete", err)
 	}
 }
 
