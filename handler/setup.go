@@ -14,7 +14,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"strings"
 	"sync"
 	"time"
 
@@ -257,7 +256,7 @@ func HandleSetup(engine *engine.Engine) http.HandlerFunc { //nolint:gocyclo,funl
 				}
 				err = errors.Join(err, logoutErr)
 			} else {
-				entry.WithField("cfg", loggableConfig(cfg)).Infoln("api: failed stage setup")
+				entry.WithField("cfg", cfg).Infoln("api: failed stage setup")
 			}
 			WriteError(w, err)
 			return
@@ -310,52 +309,6 @@ func applyProxyEnvs(s *api.SetupRequest, privateConnectivity bool) {
 		processEnvs = redirect.ProcessEnvFor(s.Envs, s.EgressPolicy.ProxyURL, privateConnectivity, s.EgressPolicy.SidecarEnabled)
 	}
 	setProxyEnvs(processEnvs)
-}
-
-// proxyURLEnvs are the proxy variables whose value is a URL that can carry a
-// credential.
-var proxyURLEnvs = []string{"http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY", "all_proxy", "ALL_PROXY"}
-
-// loggableConfig returns a copy of cfg that is safe to write to a log: without
-// the egress proxy credential, and with the user info removed from any proxy URL
-// in the envs. cfg is not modified.
-func loggableConfig(cfg *spec.PipelineConfig) *spec.PipelineConfig {
-	out := *cfg
-	if cfg.EgressProxy != nil {
-		egress := *cfg.EgressProxy
-		egress.Username = ""
-		egress.Password = ""
-		egress.ProxyURL = redactedURL(egress.ProxyURL)
-		out.EgressProxy = &egress
-	}
-	if cfg.Envs != nil {
-		out.Envs = make(map[string]string, len(cfg.Envs))
-		for name, value := range cfg.Envs {
-			out.Envs[name] = value
-		}
-		for _, name := range proxyURLEnvs {
-			if value, ok := out.Envs[name]; ok {
-				out.Envs[name] = redactedURL(value)
-			}
-		}
-	}
-	return &out
-}
-
-// redactedURL returns raw with its user info, everything before the last "@",
-// replaced. It does not parse the URL: a password with a character such as "/"
-// would make a parser fail, and the value would then be logged as it is. A value
-// without an "@" has no user info and is returned as it is.
-func redactedURL(raw string) string {
-	at := strings.LastIndex(raw, "@")
-	if at < 0 {
-		return raw
-	}
-	scheme := ""
-	if i := strings.Index(raw, "://"); i >= 0 && i < at {
-		scheme = raw[:i+len("://")]
-	}
-	return scheme + "REDACTED@" + raw[at+1:]
 }
 
 func setProxyEnvs(environment map[string]string) {
