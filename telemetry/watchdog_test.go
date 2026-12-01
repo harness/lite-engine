@@ -4,6 +4,7 @@ import (
 	"context"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sirupsen/logrus"
 	logtest "github.com/sirupsen/logrus/hooks/test"
@@ -70,13 +71,39 @@ func TestResourceWatch_WarnsOnceWithTheReadingWhenGoroutinesCrossTheLimit(t *tes
 	assert.Equal(t, testGoroutineLimit, warns[0].Data[fieldLimit])
 }
 
-func TestResourceWatch_ReachingTheLimitExactlyCounts(t *testing.T) {
+// "Above the limit" must mean the same thing to the watchdog and to the fleet
+// histograms. Bucket bounds are inclusive, so a sample equal to the limit lands
+// in the bucket that ends at it, which is not above the limit.
+func TestResourceWatch_ExactlyAtTheLimitIsNotAboveIt(t *testing.T) {
 	h := newWatchHarness(testLimits())
 
 	h.setGoroutines(testGoroutineLimit)
+	h.setFDs(testFDLimit)
+	h.watch.Sample()
+
+	assert.Empty(t, h.warnings())
+}
+
+func TestResourceWatch_OneAboveTheLimitIsAboveIt(t *testing.T) {
+	h := newWatchHarness(testLimits())
+
+	h.setGoroutines(testGoroutineLimit + 1)
 	h.watch.Sample()
 
 	assert.Len(t, h.warnings(), 1)
+}
+
+func TestResourceWatch_WatchdogAndHistogramAgreeOnWhatIsAboveTheLimit(t *testing.T) {
+	// Samples counted as above the limit by the histogram are exactly those
+	// the watchdog warns about.
+	for _, v := range []int{testGoroutineLimit - 1, testGoroutineLimit, testGoroutineLimit + 1, testGoroutineLimit * 2} {
+		h := newWatchHarness(testLimits())
+		h.setGoroutines(v)
+		h.watch.Sample()
+
+		aboveInHistogram := bucketIndex(goroutineBuckets, float64(v)) > bucketIndex(goroutineBuckets, float64(testGoroutineLimit))
+		assert.Equal(t, aboveInHistogram, len(h.warnings()) == 1, "reading %d", v)
+	}
 }
 
 func TestResourceWatch_WarnsWhenOpenFDsCrossTheLimit(t *testing.T) {
@@ -115,6 +142,86 @@ func TestResourceWatch_StaysQuietWhileUsageRemainsOverTheLimit(t *testing.T) {
 	}
 
 	assert.Len(t, h.warnings(), 1, "one warning per excursion, not one per sample")
+}
+
+func TestResourceWatch_RemindsAtMostOncePerIntervalWhileStillOverTheLimit(t *testing.T) {
+	h := newWatchHarness(testLimits())
+	clock := &fakeClock{}
+	h.watch.now = clock.now
+	h.setGoroutines(testGoroutineLimit * 2)
+
+	h.watch.Sample() // the warning
+	clock.advance(reminderInterval - time.Second)
+	h.watch.Sample()
+	require.Len(t, h.warnings(), 1, "too early for a reminder")
+
+	clock.advance(time.Second)
+	h.watch.Sample()
+	warns := h.warnings()
+	require.Len(t, warns, 2, "still unhealthy after the interval")
+	assert.Equal(t, true, warns[1].Data[fieldReminder])
+	assert.NotContains(t, warns[0].Data, fieldReminder, "the first warning is not a reminder")
+
+	h.watch.Sample()
+	assert.Len(t, h.warnings(), 2, "the interval restarts after each reminder")
+	clock.advance(reminderInterval)
+	h.watch.Sample()
+	assert.Len(t, h.warnings(), 3)
+}
+
+// A warning can be lost (the log backend rejected the batch). The reminder is
+// what lets an unhealthy VM be found anyway.
+func TestResourceWatch_ARecoveredVMStopsReminding(t *testing.T) {
+	h := newWatchHarness(testLimits())
+	clock := &fakeClock{}
+	h.watch.now = clock.now
+	h.setGoroutines(testGoroutineLimit * 2)
+	h.watch.Sample()
+
+	h.setGoroutines(testGoroutineLimit / 2)
+	h.watch.Sample()
+	clock.advance(10 * reminderInterval)
+	h.watch.Sample()
+
+	assert.Len(t, h.warnings(), 1)
+}
+
+func TestResourceWatch_ARecurrenceIsAFreshWarningNotAReminder(t *testing.T) {
+	h := newWatchHarness(testLimits())
+	clock := &fakeClock{}
+	h.watch.now = clock.now
+	h.setGoroutines(testGoroutineLimit * 2)
+	h.watch.Sample()
+	h.setGoroutines(testGoroutineLimit / 2)
+	h.watch.Sample()
+
+	h.setGoroutines(testGoroutineLimit * 2)
+	h.watch.Sample()
+
+	warns := h.warnings()
+	require.Len(t, warns, 2)
+	assert.NotContains(t, warns[1].Data, fieldReminder)
+}
+
+func TestResourceWatch_ConcurrentSamplesRemindExactlyOncePerInterval(t *testing.T) {
+	h := newWatchHarness(testLimits())
+	clock := &fakeClock{}
+	h.watch.now = clock.now
+	h.setGoroutines(testGoroutineLimit * 2)
+	h.watch.Sample()
+	clock.advance(reminderInterval)
+
+	var wg sync.WaitGroup
+	for i := 0; i < 64; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			h.watch.Sample()
+		}()
+	}
+	wg.Wait()
+
+	assert.Len(t, h.warnings(), 2, "the first warning plus exactly one reminder")
 }
 
 func TestResourceWatch_WarnsAgainOnlyAfterUsageClearlyRecovers(t *testing.T) {

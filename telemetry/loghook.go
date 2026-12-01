@@ -8,6 +8,7 @@ import (
 	"context"
 	"fmt"
 	"time"
+	"unicode/utf8"
 
 	"github.com/sirupsen/logrus"
 	"go.opentelemetry.io/otel/attribute"
@@ -22,6 +23,33 @@ const diagnosticField = "telemetry_internal"
 // diagnostics returns the logrus entry telemetry must use for its own messages.
 func diagnostics(logger *logrus.Logger) *logrus.Entry {
 	return logger.WithField(diagnosticField, true)
+}
+
+const (
+	// maxAttributeLen bounds each shipped attribute value, in bytes.
+	maxAttributeLen = 1024
+	// truncationMarker ends a value that was cut to maxAttributeLen.
+	truncationMarker = "...[truncated]"
+)
+
+// shippedFields are the only logrus fields that leave the VM. Everything else
+// is dropped: lite-engine logs structs and maps freely (a failed setup logs the
+// whole pipeline config, with env values and client keys), so shipping fields
+// is opt-in. Add a key here only when it can never hold a secret.
+// fieldError is the logrus key under which errors are logged.
+const fieldError = "error"
+
+var shippedFields = map[string]struct{}{
+	// identifiers
+	"step_id": {}, "step": {}, "name": {}, "id": {}, "container": {}, "key": {},
+	"le_log_key": {}, "memory_metrics_log_key": {},
+	// outcomes and timings
+	fieldError: {}, "latency": {}, "duration": {}, "time": {}, "retry_num": {}, "attempt": {}, "attempts": {},
+	"status": {}, "status_code": {}, "exit_code": {}, "exitCode": {}, "exited": {}, "oom_killed": {}, "size": {},
+	// crashes
+	"panic": {}, "goroutine": {},
+	// the watchdog's own events
+	fieldResource: {}, fieldValue: {}, fieldLimit: {}, fieldReminder: {},
 }
 
 // logHook is a logrus hook that forwards entries to an OTel logger.
@@ -70,12 +98,24 @@ func (h *logHook) emit(entry *logrus.Entry) {
 func (h *logHook) attributes(entry *logrus.Entry) []attribute.KeyValue {
 	attrs := make([]attribute.KeyValue, 0, len(entry.Data)+1)
 	for key, value := range entry.Data {
-		if key == attrVMID {
-			continue // identity is ours to assert, not the log line's
+		if _, shipped := shippedFields[key]; !shipped {
+			continue // this also drops vm_id: identity is ours to assert, not the log line's
 		}
-		attrs = append(attrs, attribute.String(key, fmt.Sprint(value)))
+		attrs = append(attrs, attribute.String(key, bounded(fmt.Sprint(value))))
 	}
 	return append(attrs, attribute.String(attrVMID, h.vmID))
+}
+
+// bounded cuts s to maxAttributeLen bytes without splitting a character.
+func bounded(s string) string {
+	if len(s) <= maxAttributeLen {
+		return s
+	}
+	cut := maxAttributeLen
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + truncationMarker
 }
 
 func severityOf(level logrus.Level) otellog.Severity {

@@ -172,8 +172,6 @@ func HandleSetup(engine *engine.Engine) http.HandlerFunc { //nolint:gocyclo,funl
 		}
 		setLogScopeFromTI(&s.LogConfig, &s.TIConfig)
 
-		startTelemetry(telemetry.Default(), s.Telemetry, logger.FromRequest(r))
-
 		state := pipeline.GetState()
 		state.Set(s.Secrets, s.LogConfig, getTiCfg(&s.TIConfig, &s.MtlsConfig, s.Envs), s.MtlsConfig, collector)
 
@@ -240,6 +238,11 @@ func HandleSetup(engine *engine.Engine) http.HandlerFunc { //nolint:gocyclo,funl
 		if !pcCfg.Enabled && runtime.GOOS == "linux" && runtime.GOARCH == "arm64" {
 			syncSystemClock()
 		}
+
+		// Start telemetry only once the clock is repaired: exported timestamps
+		// and delta windows are taken from the system clock, and a start on a
+		// clock that is about to be stepped would produce a bogus first window.
+		startTelemetry(telemetry.Default(), s.Telemetry, logger.FromRequest(r))
 
 		if err := engine.Setup(r.Context(), cfg); err != nil {
 			entry := logger.FromRequest(r).

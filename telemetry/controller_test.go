@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -217,7 +218,7 @@ func TestController_RecorderCapturedBeforeStartForwardsAfterStart(t *testing.T) 
 	early.ObserveCall(SubsystemLogService, OpLogWrite, time.Millisecond, errors.New("x"))
 	require.NoError(t, h.ctrl.Flush(context.Background()))
 
-	p, found := h.metrics.find("lite_engine.calls", map[string]string{"subsystem": "logsvc", "op": "write", wireOutcomeAttr: "error"})
+	p, found := h.metrics.find("lite_engine.calls", map[string]string{"subsystem": "logsvc", "op": "write", wireOutcomeAttr: wireOutcomeError})
 	require.True(t, found)
 	assert.Equal(t, float64(1), p.value)
 	_, found = h.metrics.find("lite_engine.calls", map[string]string{wireOutcomeAttr: "success"})
@@ -258,7 +259,7 @@ func TestController_VMIDModeLabelsMetricsAndExportsZeroBaselinesImmediately(t *t
 	require.NoError(t, h.ctrl.Start(cfg)) // note: no Flush
 
 	require.Eventually(t, func() bool {
-		p, found := h.metrics.find("lite_engine.calls", map[string]string{"subsystem": "logsvc", "op": "write", wireOutcomeAttr: "error", "vm_id": "vm-9"})
+		p, found := h.metrics.find("lite_engine.calls", map[string]string{"subsystem": "logsvc", "op": "write", wireOutcomeAttr: wireOutcomeError, "vm_id": "vm-9"})
 		return found && p.value == 0
 	}, 5*time.Second, 5*time.Millisecond, "zero baselines must reach the backend before any real event")
 }
@@ -405,4 +406,46 @@ func TestController_PeriodicExportFailuresAreLoggedLocallyAndNeverShippedBack(t 
 	for _, l := range h.logs.snapshot() {
 		assert.NotContains(t, l.body, "OTLP export failed", "telemetry diagnostics must never be exported")
 	}
+}
+
+func TestInParallel_RunsEveryFunctionAndJoinsErrors(t *testing.T) {
+	var ran atomic.Int64
+	e1, e2 := errors.New("one"), errors.New("two")
+
+	err := inParallel(
+		func() error { ran.Add(1); return e1 },
+		func() error { ran.Add(1); return nil },
+		func() error { ran.Add(1); return e2 },
+	)
+
+	assert.Equal(t, int64(3), ran.Load())
+	assert.ErrorIs(t, err, e1)
+	assert.ErrorIs(t, err, e2)
+}
+
+func TestInParallel_RunsFunctionsConcurrently(t *testing.T) {
+	gate := make(chan struct{})
+	var started sync.WaitGroup
+	started.Add(2)
+	wait := func() error { started.Done(); <-gate; return nil } //nolint:unparam // the signature is fixed by inParallel
+
+	done := make(chan error)
+	go func() { done <- inParallel(wait, wait) }()
+	started.Wait() // both are running at once; sequential execution would deadlock here
+	close(gate)
+
+	assert.NoError(t, <-done)
+}
+
+func TestInParallel_APanicBecomesAnErrorAndDoesNotStopTheOthers(t *testing.T) {
+	var ran atomic.Bool
+
+	err := inParallel(
+		func() error { panic("boom") },
+		func() error { ran.Store(true); return nil },
+	)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "boom")
+	assert.True(t, ran.Load())
 }

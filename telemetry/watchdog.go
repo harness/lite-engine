@@ -5,7 +5,8 @@
 package telemetry
 
 import (
-	"sync/atomic"
+	"sync"
+	"time"
 
 	"github.com/sirupsen/logrus"
 )
@@ -18,9 +19,16 @@ const (
 	fieldResource = "resource"
 	fieldValue    = "value"
 	fieldLimit    = "limit"
+	fieldReminder = "reminder"
 
 	resourceGoroutines = "goroutines"
 	resourceOpenFDs    = "open_fds"
+
+	// reminderInterval is how often a VM that stays over its limit repeats the
+	// warning. Delivery of any single log batch is best effort, and VMs are
+	// short-lived, so a reminder every couple of minutes is what lets an
+	// unhealthy VM be found even when its first warning was lost.
+	reminderInterval = 2 * time.Minute
 
 	// rearmPercent is how far below its limit a reading must fall before the
 	// next crossing is reported again. It keeps a process hovering around the
@@ -31,7 +39,8 @@ const (
 	defaultOpenFDLimit    = 1024
 )
 
-// limits are the readings above which lite-engine reports itself as unhealthy.
+// limits are the readings above which lite-engine reports itself as unhealthy
+// (strictly above: a reading equal to the limit is still within it).
 // A limit that is not positive disables that check.
 type limits struct {
 	goroutines int
@@ -56,39 +65,65 @@ func (s samplers) Sample() {
 }
 
 // excursion tracks whether one reading is currently over its limit, so that a
-// sustained excursion is reported once. It is safe for concurrent use.
+// sustained excursion produces one warning and then, at most once per
+// reminderInterval, a reminder. It is safe for concurrent use.
 type excursion struct {
 	resource string
 	limit    int
-	active   atomic.Bool
+
+	mu         sync.Mutex
+	over       bool
+	lastWarned time.Time
 }
 
-// begins reports whether v starts a new excursion: it is at or over the limit
-// and the previous one, if any, has ended. An excursion ends once a reading
-// falls clearly below the limit.
-func (e *excursion) begins(v int) bool {
+// verdict is what a reading means for the log.
+type verdict int
+
+const (
+	quiet    verdict = iota // nothing to say
+	warn                    // a new excursion began
+	reminder                // the excursion goes on and the last warning is old
+)
+
+// assess folds one reading taken at now into the excursion. "Over" means
+// strictly above the limit, the same cutoff the fleet histograms give (their
+// bucket bounds are inclusive). An excursion ends once a reading falls clearly
+// below the limit.
+func (e *excursion) assess(v int, now time.Time) verdict {
 	if e.limit <= 0 {
-		return false
+		return quiet
 	}
-	if v >= e.limit {
-		return e.active.CompareAndSwap(false, true)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if v > e.limit {
+		switch {
+		case !e.over:
+			e.over, e.lastWarned = true, now
+			return warn
+		case now.Sub(e.lastWarned) >= reminderInterval:
+			e.lastWarned = now
+			return reminder
+		default:
+			return quiet
+		}
 	}
 	if v < e.limit*rearmPercent/100 {
-		e.active.Store(false)
+		e.over = false
 	}
-	return false
+	return quiet
 }
 
 // resourceWatch is a Sampler that logs a warning when goroutines or open file
-// descriptors cross a limit.
+// descriptors go above a limit, and repeats it while they stay there.
 //
 // Metrics in fleet mode have no VM identity, so they show that some VMs are
 // leaking but not which. Logs do carry vm_id, so this warning is what names
-// the VM, at the cost of a single log line per excursion instead of a
-// per-VM metric series.
+// the VM, at the cost of a log line per excursion instead of a per-VM metric
+// series. Log delivery is best effort, which is what the reminders are for.
 type resourceWatch struct {
 	stats      ProcessStats
 	logger     *logrus.Logger
+	now        func() time.Time
 	goroutines excursion
 	openFDs    excursion
 }
@@ -99,6 +134,7 @@ func newResourceWatch(stats ProcessStats, logger *logrus.Logger, l limits) *reso
 	return &resourceWatch{
 		stats:      stats,
 		logger:     logger,
+		now:        time.Now,
 		goroutines: excursion{resource: resourceGoroutines, limit: l.goroutines},
 		openFDs:    excursion{resource: resourceOpenFDs, limit: l.openFDs},
 	}
@@ -115,12 +151,17 @@ func (w *resourceWatch) Sample() {
 }
 
 func (w *resourceWatch) check(e *excursion, value int) {
-	if !e.begins(value) {
+	v := e.assess(value, w.now())
+	if v == quiet {
 		return
 	}
-	w.logger.WithFields(logrus.Fields{
+	fields := logrus.Fields{
 		fieldResource: e.resource,
 		fieldValue:    value,
 		fieldLimit:    e.limit,
-	}).Warn(resourceOverLimitMessage)
+	}
+	if v == reminder {
+		fields[fieldReminder] = true
+	}
+	w.logger.WithFields(fields).Warn(resourceOverLimitMessage)
 }

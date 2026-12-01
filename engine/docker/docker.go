@@ -25,14 +25,12 @@ import (
 	"github.com/harness/lite-engine/internal/docker/errors"
 	"github.com/harness/lite-engine/internal/docker/jsonmessage"
 	"github.com/harness/lite-engine/internal/docker/stdcopy"
-	"github.com/harness/lite-engine/internal/safego"
 	"github.com/sirupsen/logrus"
 
 	cerrdefs "github.com/containerd/errdefs"
 	"github.com/drone/runner-go/logger"
 	"github.com/drone/runner-go/pipeline/runtime"
 	"github.com/drone/runner-go/registry/auths"
-	"github.com/harness/lite-engine/logstream"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/network"
 	"github.com/moby/moby/client"
@@ -293,17 +291,8 @@ func (e *Docker) Run(ctx context.Context, pipelineConfig *spec.PipelineConfig, s
 	}
 	// start the execution in go routine if it's a detach step and not drone
 	if !isDrone && step.Detach {
-		safego.WithContext(ctx, "detached_container", func(ctx context.Context) {
-			ctxBg := context.Background()
-			var cancel context.CancelFunc
-			if deadline, ok := ctx.Deadline(); ok {
-				ctxBg, cancel = context.WithTimeout(ctxBg, time.Until(deadline))
-				defer cancel()
-			}
-			e.startContainer(ctxBg, step.ID, pipelineConfig.TTY, output, nil) //nolint:errcheck
-			if wr, ok := output.(logstream.Writer); ok {
-				wr.Close()
-			}
+		runDetached(ctx, output, DetachedExit(ctx), func(ctx context.Context) {
+			e.startContainer(ctx, step.ID, pipelineConfig.TTY, output, nil) //nolint:errcheck
 		})
 		return &runtime.State{Exited: false}, nil
 	}

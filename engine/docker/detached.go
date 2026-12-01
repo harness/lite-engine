@@ -1,0 +1,54 @@
+// Copyright 2026 Harness Inc. All rights reserved.
+// Use of this source code is governed by the Polyform License
+// that can be found in the LICENSE file.
+
+package docker
+
+import (
+	"context"
+	"io"
+	"time"
+
+	"github.com/harness/lite-engine/internal/safego"
+	"github.com/harness/lite-engine/logstream"
+)
+
+type detachedExitKey struct{}
+
+// WithDetachedExit returns a context that asks Docker.Run to call onExit once
+// a detached container it launched has exited. Run itself returns as soon as
+// the container is launched, so this is the only way for a caller to learn
+// when it stopped. onExit is not called if Run fails before launching, and it
+// may run on another goroutine.
+func WithDetachedExit(ctx context.Context, onExit func()) context.Context {
+	return context.WithValue(ctx, detachedExitKey{}, onExit)
+}
+
+// DetachedExit returns the callback registered with WithDetachedExit, or nil.
+func DetachedExit(ctx context.Context) func() {
+	onExit, _ := ctx.Value(detachedExitKey{}).(func())
+	return onExit
+}
+
+// runDetached runs the container in the background and returns at once.
+//
+// The container outlives the request that started it, so it runs on a context
+// that is not canceled with ctx but keeps ctx's deadline. When it ends the log
+// stream is closed and then, even if the run panicked, onExit is called.
+func runDetached(ctx context.Context, output io.Writer, onExit func(), run func(ctx context.Context)) {
+	safego.WithContext(ctx, "detached_container", func(ctx context.Context) {
+		if onExit != nil {
+			defer onExit()
+		}
+		runCtx := context.Background()
+		if deadline, ok := ctx.Deadline(); ok {
+			var cancel context.CancelFunc
+			runCtx, cancel = context.WithTimeout(runCtx, time.Until(deadline))
+			defer cancel()
+		}
+		run(runCtx)
+		if wr, ok := output.(logstream.Writer); ok {
+			wr.Close() //nolint:errcheck
+		}
+	})
+}

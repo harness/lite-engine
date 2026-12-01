@@ -3,9 +3,12 @@ package telemetry
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/assert"
@@ -14,6 +17,8 @@ import (
 	otellog "go.opentelemetry.io/otel/log"
 	"go.opentelemetry.io/otel/log/embedded"
 	sdklog "go.opentelemetry.io/otel/sdk/log"
+
+	"github.com/harness/lite-engine/engine/spec"
 )
 
 // exportedLog is the plain-data view of a log record received by the exporter.
@@ -73,7 +78,7 @@ func TestLogHook_ShipsMessageSeverityTimestampAndFields(t *testing.T) {
 	logger, exp := newHookHarness(t, logrus.InfoLevel)
 	when := time.Date(2026, 11, 24, 10, 0, 0, 0, time.UTC)
 
-	logger.WithTime(when).WithFields(logrus.Fields{"step": "build", "attempt": 3, "error": errors.New("503")}).Warn("upload failed")
+	logger.WithTime(when).WithFields(logrus.Fields{"step": "build", "attempt": 3, fieldError: errors.New("503")}).Warn("upload failed")
 
 	logs := exp.snapshot()
 	require.Len(t, logs, 1)
@@ -82,7 +87,7 @@ func TestLogHook_ShipsMessageSeverityTimestampAndFields(t *testing.T) {
 	assert.True(t, when.Equal(logs[0].ts))
 	assert.Equal(t, "build", logs[0].attrs["step"])
 	assert.Equal(t, "3", logs[0].attrs["attempt"])
-	assert.Equal(t, "503", logs[0].attrs["error"], "error fields are shipped as their message")
+	assert.Equal(t, "503", logs[0].attrs[fieldError], "error fields are shipped as their message")
 }
 
 func TestLogHook_MapsEveryLogrusLevel(t *testing.T) {
@@ -217,4 +222,103 @@ func TestLogHook_ConcurrentLoggingIsRaceFree(t *testing.T) {
 	wg.Wait()
 
 	assert.Len(t, exp.snapshot(), workers*per)
+}
+
+// ---- what a log record may carry out of the VM ---------------------------------
+
+func TestLogHook_ShipsOnlyAllowlistedFields(t *testing.T) {
+	logger, exp := newHookHarness(t, logrus.InfoLevel)
+
+	logger.WithFields(logrus.Fields{
+		"step_id":     "step_1",
+		"error":       errors.New("503"),
+		"cfg":         "should not leave the VM",
+		"my_password": "hunter2",
+		"token":       "abc123",
+	}).Warn("something happened")
+
+	logs := exp.snapshot()
+	require.Len(t, logs, 1)
+	assert.Equal(t, "step_1", logs[0].attrs["step_id"])
+	assert.Equal(t, "503", logs[0].attrs[fieldError])
+	assert.Equal(t, "vm-7", logs[0].attrs["vm_id"])
+	assert.NotContains(t, logs[0].attrs, "cfg")
+	assert.NotContains(t, logs[0].attrs, "my_password")
+	assert.NotContains(t, logs[0].attrs, "token")
+}
+
+func TestLogHook_AFieldIsDroppedByDefaultUntilItIsAllowlisted(t *testing.T) {
+	logger, exp := newHookHarness(t, logrus.InfoLevel)
+
+	logger.WithField("brand_new_field", "v").Info("new code path")
+
+	logs := exp.snapshot()
+	require.Len(t, logs, 1)
+	assert.NotContains(t, logs[0].attrs, "brand_new_field", "default deny: new fields do not ship by accident")
+}
+
+// The failed-setup path logs the whole PipelineConfig as the "cfg" field. It
+// carries env values, the mTLS client key, proxy credentials and files such as
+// .netrc, none of which may be exported.
+func TestLogHook_FailedSetupConfigNeverLeavesTheVM(t *testing.T) {
+	logger, exp := newHookHarness(t, logrus.InfoLevel)
+	cfg := &spec.PipelineConfig{
+		Envs:        map[string]string{"MY_TOKEN": "env-secret-value"},
+		MtlsConfig:  spec.MtlsConfig{ClientCert: "CLIENT-CERT", ClientCertKey: "-----PRIVATE-KEY-VALUE-----"},
+		EgressProxy: &spec.EgressProxyConfig{ProxyURL: "http://proxy", Username: "u", Password: "proxy-password"},
+		Files:       []*spec.File{{Path: "/root/.netrc", Data: "machine x login y password netrc-password"}},
+	}
+
+	logger.WithField(fieldError, errors.New("setup failed")).WithField("cfg", cfg).Info("api: failed stage setup")
+
+	logs := exp.snapshot()
+	require.Len(t, logs, 1)
+	wire := logs[0].body + fmt.Sprint(logs[0].attrs)
+	for _, secret := range []string{"env-secret-value", "PRIVATE-KEY-VALUE", "CLIENT-CERT", "proxy-password", "netrc-password"} {
+		assert.NotContains(t, wire, secret)
+	}
+	assert.Equal(t, "setup failed", logs[0].attrs[fieldError], "the failure itself is still reported")
+}
+
+func TestLogHook_ShipsTheWatchdogFields(t *testing.T) {
+	logger, exp := newHookHarness(t, logrus.InfoLevel)
+
+	logger.WithFields(logrus.Fields{fieldResource: "goroutines", fieldValue: 1500, fieldLimit: 1000, fieldReminder: true}).
+		Warn(resourceOverLimitMessage)
+
+	logs := exp.snapshot()
+	require.Len(t, logs, 1)
+	assert.Equal(t, "goroutines", logs[0].attrs[fieldResource])
+	assert.Equal(t, "1500", logs[0].attrs[fieldValue])
+	assert.Equal(t, "1000", logs[0].attrs[fieldLimit])
+	assert.Equal(t, "true", logs[0].attrs[fieldReminder])
+}
+
+func TestLogHook_BoundsTheSizeOfEachAttribute(t *testing.T) {
+	logger, exp := newHookHarness(t, logrus.InfoLevel)
+
+	logger.WithField(fieldError, errors.New(strings.Repeat("x", 10*maxAttributeLen))).Warn("huge error")
+
+	logs := exp.snapshot()
+	require.Len(t, logs, 1)
+	assert.LessOrEqual(t, len(logs[0].attrs[fieldError]), maxAttributeLen+len(truncationMarker))
+	assert.True(t, strings.HasSuffix(logs[0].attrs[fieldError], truncationMarker))
+}
+
+func TestLogHook_TruncationKeepsValidUTF8(t *testing.T) {
+	logger, exp := newHookHarness(t, logrus.InfoLevel)
+
+	logger.WithField(fieldError, errors.New(strings.Repeat("é", maxAttributeLen))).Warn("multibyte")
+
+	logs := exp.snapshot()
+	require.Len(t, logs, 1)
+	assert.True(t, utf8.ValidString(logs[0].attrs[fieldError]))
+}
+
+func TestLogHook_ShortValuesAreNotTouched(t *testing.T) {
+	logger, exp := newHookHarness(t, logrus.InfoLevel)
+
+	logger.WithField(fieldError, errors.New("short")).Warn("fine")
+
+	assert.Equal(t, "short", exp.snapshot()[0].attrs[fieldError])
 }

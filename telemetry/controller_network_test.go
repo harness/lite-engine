@@ -282,3 +282,96 @@ func TestNetwork_ABackendReturningErrorsIsReportedByFlushOnly(t *testing.T) {
 	assert.Error(t, err)
 	assert.NotPanics(t, func() { c.Recorder().StepStarted() }, "recording keeps working while the backend is failing")
 }
+
+// slowMetricsReceiver is a gateway whose metrics path hangs while logs work.
+type slowMetricsReceiver struct {
+	server   *httptest.Server
+	release  chan struct{}
+	mu       sync.Mutex
+	logBatch int
+}
+
+func newSlowMetricsReceiver(t *testing.T) *slowMetricsReceiver {
+	t.Helper()
+	r := &slowMetricsReceiver{release: make(chan struct{})}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/v1/metrics", func(_ http.ResponseWriter, req *http.Request) {
+		select {
+		case <-r.release:
+		case <-req.Context().Done():
+		}
+	})
+	mux.HandleFunc("/v1/logs", func(w http.ResponseWriter, req *http.Request) {
+		_, _ = io.Copy(io.Discard, req.Body)
+		r.mu.Lock()
+		r.logBatch++
+		r.mu.Unlock()
+		w.WriteHeader(http.StatusOK)
+	})
+	r.server = httptest.NewServer(mux)
+	t.Cleanup(func() { close(r.release); r.server.Close() })
+	return r
+}
+
+func (r *slowMetricsReceiver) logBatches() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.logBatch
+}
+
+func startWithSlowMetrics(t *testing.T) (*Controller, *slowMetricsReceiver) {
+	t.Helper()
+	rx := newSlowMetricsReceiver(t)
+	logger := quietLogger()
+	c := networkController(t, logger)
+	cfg := networkConfig(rx.server.URL)
+	cfg.ExportTimeout = time.Second
+	require.NoError(t, c.Start(cfg))
+	c.Recorder().StepStarted()
+	logger.Warn("a warning that must not be lost")
+	return c, rx
+}
+
+// One signal's backend being slow must not use up the budget of the other:
+// the buffered warning is exactly what you want out of a struggling VM.
+func TestNetwork_FlushDeliversLogsEvenWhenMetricsHang(t *testing.T) {
+	c, rx := startWithSlowMetrics(t)
+
+	start := time.Now()
+	err := c.Flush(context.Background())
+
+	assert.Error(t, err, "the metrics failure is still reported")
+	assert.Equal(t, 1, rx.logBatches(), "logs were delivered although metrics hung")
+	assert.Less(t, time.Since(start), 2*time.Second, "both signals share one deadline, not two in sequence")
+}
+
+func TestNetwork_ShutdownDeliversLogsEvenWhenMetricsHang(t *testing.T) {
+	c, rx := startWithSlowMetrics(t)
+
+	start := time.Now()
+	_ = c.Shutdown(context.Background())
+
+	assert.Equal(t, 1, rx.logBatches(), "logs were delivered although metrics hung")
+	assert.Less(t, time.Since(start), 2*time.Second)
+}
+
+func TestNetwork_ConcurrentFlushesAreRaceFree(t *testing.T) {
+	rx := newOTLPReceiver(t)
+	logger := quietLogger()
+	c := networkController(t, logger)
+	require.NoError(t, c.Start(networkConfig(rx.server.URL)))
+
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 20 {
+				c.Recorder().StepStarted()
+				logger.Warn("noise")
+				_ = c.Flush(context.Background())
+			}
+		}()
+	}
+	wg.Wait()
+}

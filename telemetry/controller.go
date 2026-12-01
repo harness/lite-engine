@@ -245,7 +245,10 @@ func (c *Controller) Flush(ctx context.Context) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, s.cfg.ExportTimeout)
 	defer cancel()
-	return errors.Join(s.meters.ForceFlush(ctx), s.logs.ForceFlush(ctx))
+	return inParallel(
+		func() error { return s.meters.ForceFlush(ctx) },
+		func() error { return s.logs.ForceFlush(ctx) },
+	)
 }
 
 // Shutdown stops accepting signals, delivers what is buffered and releases
@@ -284,7 +287,33 @@ func (s *session) shutdown(ctx context.Context) error {
 		s.stopSampler()
 	}
 	waitOrDone(ctx, &s.background)
-	return errors.Join(s.meters.Shutdown(ctx), s.logs.Shutdown(ctx))
+	return inParallel(
+		func() error { return s.meters.Shutdown(ctx) },
+		func() error { return s.logs.Shutdown(ctx) },
+	)
+}
+
+// inParallel runs every fn at once and joins their errors. Metrics and logs go
+// to different backends, so one being slow must not eat the shared deadline
+// the other needs: the buffered warning is what a struggling VM most needs to
+// get out. A panic in one fn becomes its error.
+func inParallel(fns ...func() error) error {
+	errs := make([]error, len(fns))
+	var wg sync.WaitGroup
+	for i, fn := range fns {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer func() {
+				if r := recover(); r != nil {
+					errs[i] = fmt.Errorf("telemetry: panic: %v", r)
+				}
+			}()
+			errs[i] = fn()
+		}()
+	}
+	wg.Wait()
+	return errors.Join(errs...)
 }
 
 // waitOrDone waits for wg unless ctx ends first.
