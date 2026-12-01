@@ -292,7 +292,7 @@ func (e *Docker) Run(ctx context.Context, pipelineConfig *spec.PipelineConfig, s
 	// start the execution in go routine if it's a detach step and not drone
 	if !isDrone && step.Detach {
 		runDetached(ctx, output, DetachedExit(ctx), func(ctx context.Context) {
-			e.startContainer(ctx, step.ID, pipelineConfig.TTY, output, nil) //nolint:errcheck
+			e.runDetachedContainer(ctx, step.ID, pipelineConfig.TTY, output)
 		})
 		return &runtime.State{Exited: false}, nil
 	}
@@ -316,32 +316,48 @@ func (e *Docker) Suspend(ctx context.Context, labels map[string]string) error {
 }
 
 func (e *Docker) startContainer(ctx context.Context, stepID string, tty bool, output io.Writer, logHandles *logutil.LogFileHandles) (*runtime.State, error) {
-	// start the container
 	startTime := time.Now()
-	logrus.WithContext(ctx).Infoln(fmt.Sprintf("Starting command on container for step %s", stepID))
-	var err error
-	for i := 0; i < startContainerRetries; i++ {
-		err = e.start(ctx, stepID)
-		if err != nil {
-			logrus.WithContext(ctx).WithError(err).Errorln(fmt.Sprintf("Error while starting container for the step %s, retry number %d", stepID, i+1))
-			time.Sleep(time.Second * startContainerRetrySleepDuration)
-		} else {
-			break
-		}
-	}
-
-	if err != nil {
+	if err := e.startWithRetry(ctx, stepID); err != nil {
 		return nil, errors.TrimExtraInfo(err)
 	}
 	// grab the logs from the container execution
-	err = e.logs(ctx, stepID, tty, output, logHandles)
-	if err != nil {
+	if err := e.logs(ctx, stepID, tty, output, logHandles); err != nil {
 		return nil, errors.TrimExtraInfo(err)
 	}
 	// wait for the response
 	state, err := e.waitRetry(ctx, stepID)
 	logrus.WithContext(ctx).Infoln(fmt.Sprintf("Completed command on container for step %s, took %.2f seconds", stepID, time.Since(startTime).Seconds()))
 	return state, err
+}
+
+// runDetachedContainer runs a detached container to completion and returns
+// only once Docker confirms it stopped (or ctx ends). Unlike startContainer,
+// a failure to stream logs does not end it: the container is already running
+// and whoever is waiting on this call needs to know when it really stops.
+func (e *Docker) runDetachedContainer(ctx context.Context, stepID string, tty bool, output io.Writer) {
+	if err := e.startWithRetry(ctx, stepID); err != nil {
+		return // never started, so there is nothing to wait for
+	}
+	if err := e.logs(ctx, stepID, tty, output, nil); err != nil {
+		logrus.WithContext(ctx).WithError(err).WithField("container", stepID).
+			Warnln("detached container is running without its logs being streamed")
+	}
+	e.waitRetry(ctx, stepID) //nolint:errcheck
+}
+
+// startWithRetry starts the container, retrying transient failures.
+func (e *Docker) startWithRetry(ctx context.Context, stepID string) error {
+	logrus.WithContext(ctx).Infoln(fmt.Sprintf("Starting command on container for step %s", stepID))
+	var err error
+	for i := 0; i < startContainerRetries; i++ {
+		err = e.start(ctx, stepID)
+		if err == nil {
+			return nil
+		}
+		logrus.WithContext(ctx).WithError(err).Errorln(fmt.Sprintf("Error while starting container for the step %s, retry number %d", stepID, i+1))
+		time.Sleep(time.Second * startContainerRetrySleepDuration)
+	}
+	return err
 }
 
 func (e *Docker) destroyStoppedContainers(ctx context.Context, labels map[string]string) error {

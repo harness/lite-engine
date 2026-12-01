@@ -9,6 +9,7 @@ package server
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"net/http"
 	"time"
 
@@ -61,10 +62,18 @@ func (s *Server) Start(ctx context.Context) error {
 
 	var g errgroup.Group
 	g.Go(func() error {
+		var err error
 		if s.Insecure {
-			return srv.ListenAndServe()
+			err = srv.ListenAndServe()
+		} else {
+			err = srv.ListenAndServeTLS(s.CertFile, s.KeyFile)
 		}
-		return srv.ListenAndServeTLS(s.CertFile, s.KeyFile)
+		// net/http reports a requested shutdown as ErrServerClosed; stopping
+		// when asked to is the success case, not a failure.
+		if errors.Is(err, http.ErrServerClosed) {
+			return nil
+		}
+		return err
 	})
 	g.Go(func() error {
 		<-ctx.Done()

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -87,7 +88,7 @@ func TestLogHook_ShipsMessageSeverityTimestampAndFields(t *testing.T) {
 	assert.True(t, when.Equal(logs[0].ts))
 	assert.Equal(t, "build", logs[0].attrs["step"])
 	assert.Equal(t, "3", logs[0].attrs["attempt"])
-	assert.Equal(t, "503", logs[0].attrs[fieldError], "error fields are shipped as their message")
+	assert.Equal(t, string(errCategoryOther), logs[0].attrs[fieldError], "errors ship as a category, never as their message")
 }
 
 func TestLogHook_MapsEveryLogrusLevel(t *testing.T) {
@@ -240,7 +241,7 @@ func TestLogHook_ShipsOnlyAllowlistedFields(t *testing.T) {
 	logs := exp.snapshot()
 	require.Len(t, logs, 1)
 	assert.Equal(t, "step_1", logs[0].attrs["step_id"])
-	assert.Equal(t, "503", logs[0].attrs[fieldError])
+	assert.Equal(t, string(errCategoryOther), logs[0].attrs[fieldError])
 	assert.Equal(t, "vm-7", logs[0].attrs["vm_id"])
 	assert.NotContains(t, logs[0].attrs, "cfg")
 	assert.NotContains(t, logs[0].attrs, "my_password")
@@ -277,7 +278,7 @@ func TestLogHook_FailedSetupConfigNeverLeavesTheVM(t *testing.T) {
 	for _, secret := range []string{"env-secret-value", "PRIVATE-KEY-VALUE", "CLIENT-CERT", "proxy-password", "netrc-password"} {
 		assert.NotContains(t, wire, secret)
 	}
-	assert.Equal(t, "setup failed", logs[0].attrs[fieldError], "the failure itself is still reported")
+	assert.Equal(t, string(errCategoryOther), logs[0].attrs[fieldError], "the failure is still reported, as a category")
 }
 
 func TestLogHook_ShipsTheWatchdogFields(t *testing.T) {
@@ -297,28 +298,47 @@ func TestLogHook_ShipsTheWatchdogFields(t *testing.T) {
 func TestLogHook_BoundsTheSizeOfEachAttribute(t *testing.T) {
 	logger, exp := newHookHarness(t, logrus.InfoLevel)
 
-	logger.WithField(fieldError, errors.New(strings.Repeat("x", 10*maxAttributeLen))).Warn("huge error")
+	logger.WithField("name", strings.Repeat("x", 10*maxAttributeLen)).Warn("huge value")
 
 	logs := exp.snapshot()
 	require.Len(t, logs, 1)
-	assert.LessOrEqual(t, len(logs[0].attrs[fieldError]), maxAttributeLen+len(truncationMarker))
-	assert.True(t, strings.HasSuffix(logs[0].attrs[fieldError], truncationMarker))
+	assert.LessOrEqual(t, len(logs[0].attrs["name"]), maxAttributeLen+len(truncationMarker))
+	assert.True(t, strings.HasSuffix(logs[0].attrs["name"], truncationMarker))
 }
 
 func TestLogHook_TruncationKeepsValidUTF8(t *testing.T) {
 	logger, exp := newHookHarness(t, logrus.InfoLevel)
 
-	logger.WithField(fieldError, errors.New(strings.Repeat("é", maxAttributeLen))).Warn("multibyte")
+	logger.WithField("name", strings.Repeat("é", maxAttributeLen)).Warn("multibyte")
 
 	logs := exp.snapshot()
 	require.Len(t, logs, 1)
-	assert.True(t, utf8.ValidString(logs[0].attrs[fieldError]))
+	assert.True(t, utf8.ValidString(logs[0].attrs["name"]))
 }
 
 func TestLogHook_ShortValuesAreNotTouched(t *testing.T) {
 	logger, exp := newHookHarness(t, logrus.InfoLevel)
 
-	logger.WithField(fieldError, errors.New("short")).Warn("fine")
+	logger.WithField("name", "short").Warn("fine")
 
-	assert.Equal(t, "short", exp.snapshot()[0].attrs[fieldError])
+	assert.Equal(t, "short", exp.snapshot()[0].attrs["name"])
+}
+
+// The log-upload path logs the transport error, whose text is the full signed
+// URL. Query strings, tokens and hostnames in error text must never be shipped.
+func TestLogHook_ErrorsShipAsACategoryNotAsText(t *testing.T) {
+	logger, exp := newHookHarness(t, logrus.InfoLevel)
+	signed := &url.Error{Op: "Put", URL: "https://store.example.com/blob?sig=SECRET-SIGNATURE&token=SECRET-TOKEN", Err: context.DeadlineExceeded}
+
+	logger.WithField(fieldError, signed).Warn("upload failed")
+	logger.WithField(fieldError, "Put https://store.example.com/blob?sig=SECRET-SIGNATURE: connection refused").Warn("upload failed")
+
+	logs := exp.snapshot()
+	require.Len(t, logs, 2)
+	assert.Equal(t, string(errCategoryTimeout), logs[0].attrs[fieldError])
+	assert.Equal(t, string(errCategoryConnectionRefused), logs[1].attrs[fieldError])
+	for _, l := range logs {
+		assert.NotContains(t, fmt.Sprint(l.attrs), "SECRET")
+		assert.NotContains(t, fmt.Sprint(l.attrs), "store.example.com")
+	}
 }

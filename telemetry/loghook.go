@@ -36,7 +36,8 @@ const (
 // is dropped: lite-engine logs structs and maps freely (a failed setup logs the
 // whole pipeline config, with env values and client keys), so shipping fields
 // is opt-in. Add a key here only when it can never hold a secret.
-// fieldError is the logrus key under which errors are logged.
+// fieldError is the logrus key under which errors are logged. It is shipped as
+// an errCategory, never as the error text.
 const fieldError = "error"
 
 var shippedFields = map[string]struct{}{
@@ -100,6 +101,11 @@ func (h *logHook) attributes(entry *logrus.Entry) []attribute.KeyValue {
 	for key, value := range entry.Data {
 		if _, shipped := shippedFields[key]; !shipped {
 			continue // this also drops vm_id: identity is ours to assert, not the log line's
+		}
+		if key == fieldError {
+			// error text can embed signed URLs; ship what kind of failure it was.
+			attrs = append(attrs, attribute.String(key, string(categorizeError(value))))
+			continue
 		}
 		attrs = append(attrs, attribute.String(key, bounded(fmt.Sprint(value))))
 	}

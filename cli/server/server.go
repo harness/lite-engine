@@ -7,6 +7,7 @@ package server
 import (
 	"bytes"
 	"context"
+	"errors"
 	"net"
 	"net/http"
 	"os"
@@ -118,7 +119,7 @@ func (c *serverCommand) run(*kingpin.ParseContext) error {
 	}
 	// starts the http server.
 	err = serverInstance.Start(ctx)
-	if err == context.Canceled {
+	if err == nil || errors.Is(err, context.Canceled) {
 		logrus.Infoln("program gracefully terminated")
 		return nil
 	}

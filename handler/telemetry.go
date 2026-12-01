@@ -51,6 +51,25 @@ func startTelemetry(starter telemetryStarter, cfg *api.TelemetryConfig, log *log
 	}
 }
 
+// needsClockRepair reports whether setup must repair the system clock itself:
+// ARM64 Linux VMs resumed from hibernate come back with a stale clock. With
+// private connectivity the clock is repaired earlier, before joining.
+func needsClockRepair(privateConnectivity bool, goos, goarch string) bool {
+	return !privateConnectivity && goos == "linux" && goarch == "arm64"
+}
+
+// startTelemetryAfterClockRepair repairs the clock (when repair is true) and
+// then starts telemetry. Telemetry timestamps its exports and delta windows
+// from the system clock, so it must not start before the clock is stepped; but
+// it should start before anything else in setup that logs warnings worth
+// exporting, so callers invoke this as early as the clock allows.
+func startTelemetryAfterClockRepair(repair bool, syncClock, start func()) {
+	if repair {
+		syncClock()
+	}
+	start()
+}
+
 // flushTelemetry delivers buffered telemetry, waiting at most timeout. Errors
 // are logged and dropped.
 func flushTelemetry(ctx context.Context, flusher telemetryFlusher, timeout time.Duration, log *logrus.Entry) {

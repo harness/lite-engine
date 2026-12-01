@@ -131,3 +131,30 @@ func TestFlushTelemetry_IsBoundedWhenTheBackendHangs(t *testing.T) {
 
 	assert.Less(t, time.Since(start), 2*time.Second)
 }
+
+// ---- ordering of clock repair and telemetry start ---------------------------
+
+func TestStartTelemetryAfterClockRepair_RepairsTheClockFirst(t *testing.T) {
+	var order []string
+
+	startTelemetryAfterClockRepair(true, func() { order = append(order, "clock") }, func() { order = append(order, "telemetry") })
+
+	assert.Equal(t, []string{"clock", "telemetry"}, order,
+		"the first export and its delta window must use the repaired clock")
+}
+
+func TestStartTelemetryAfterClockRepair_SkipsTheRepairWhenNotNeeded(t *testing.T) {
+	var order []string
+
+	startTelemetryAfterClockRepair(false, func() { order = append(order, "clock") }, func() { order = append(order, "telemetry") })
+
+	assert.Equal(t, []string{"telemetry"}, order)
+}
+
+func TestNeedsClockRepair(t *testing.T) {
+	assert.True(t, needsClockRepair(false, "linux", "arm64"))
+	assert.False(t, needsClockRepair(true, "linux", "arm64"), "private connectivity repairs the clock earlier, before it joins")
+	assert.False(t, needsClockRepair(false, "linux", "amd64"))
+	assert.False(t, needsClockRepair(false, "darwin", "arm64"))
+	assert.False(t, needsClockRepair(false, "windows", "arm64"))
+}
