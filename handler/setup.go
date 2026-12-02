@@ -27,6 +27,7 @@ import (
 	"github.com/harness/lite-engine/osstats"
 	"github.com/harness/lite-engine/pc"
 	"github.com/harness/lite-engine/pipeline"
+	"github.com/harness/lite-engine/telemetry"
 	tiCfg "github.com/harness/lite-engine/ti/config"
 	"github.com/sirupsen/logrus"
 )
@@ -171,6 +172,11 @@ func HandleSetup(engine *engine.Engine) http.HandlerFunc { //nolint:gocyclo,funl
 		}
 		setLogScopeFromTI(&s.LogConfig, &s.TIConfig)
 
+		// Repair the (ARM64) clock, then start telemetry, ahead of the log
+		// streaming setup below so warnings from that setup are exported too.
+		startTelemetryAfterClockRepair(needsClockRepair(pcCfg.Enabled, runtime.GOOS, runtime.GOARCH), syncSystemClock,
+			func() { startTelemetry(telemetry.Default(), s.Telemetry, logger.FromRequest(r)) })
+
 		state := pipeline.GetState()
 		state.Set(s.Secrets, s.LogConfig, getTiCfg(&s.TIConfig, &s.MtlsConfig, s.Envs), s.MtlsConfig, collector)
 
@@ -232,11 +238,6 @@ func HandleSetup(engine *engine.Engine) http.HandlerFunc { //nolint:gocyclo,funl
 			}
 		}
 		collector.Start()
-
-		// Preserve the existing non-PC ARM64 clock repair at its original lifecycle point.
-		if !pcCfg.Enabled && runtime.GOOS == "linux" && runtime.GOARCH == "arm64" {
-			syncSystemClock()
-		}
 
 		if err := engine.Setup(r.Context(), cfg); err != nil {
 			entry := logger.FromRequest(r).

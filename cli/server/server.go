@@ -7,12 +7,14 @@ package server
 import (
 	"bytes"
 	"context"
+	"errors"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
 	goruntime "runtime"
+	"syscall"
 	"time"
 
 	"github.com/harness/lite-engine/config"
@@ -30,6 +32,11 @@ import (
 	"github.com/harness/godotenv/v3"
 	"github.com/sirupsen/logrus"
 )
+
+// shutdownSignals are the signals that stop the server gracefully, which
+// includes flushing telemetry on the way out. SIGTERM is what service managers
+// and `kill` send; without it the process dies immediately and skips shutdown.
+var shutdownSignals = []os.Signal{os.Interrupt, syscall.SIGTERM}
 
 type serverCommand struct {
 	envfile string
@@ -86,11 +93,12 @@ func (c *serverCommand) run(*kingpin.ParseContext) error {
 	ctx, cancel := context.WithCancel(ctx)
 	stopGoroutineDumpSignals := startGoroutineDumpSignalHandler(ctx, "")
 	s := make(chan os.Signal, 1)
-	signal.Notify(s, os.Interrupt)
+	signal.Notify(s, shutdownSignals...)
 	defer func() {
 		stopGoroutineDumpSignals()
 		signal.Stop(s)
 		cancel()
+		shutdownTelemetry()
 	}()
 	safego.SafeGo("signal_handler", func() {
 		select {
@@ -111,7 +119,7 @@ func (c *serverCommand) run(*kingpin.ParseContext) error {
 	}
 	// starts the http server.
 	err = serverInstance.Start(ctx)
-	if err == context.Canceled {
+	if err == nil || errors.Is(err, context.Canceled) {
 		logrus.Infoln("program gracefully terminated")
 		return nil
 	}

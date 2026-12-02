@@ -25,14 +25,12 @@ import (
 	"github.com/harness/lite-engine/internal/docker/errors"
 	"github.com/harness/lite-engine/internal/docker/jsonmessage"
 	"github.com/harness/lite-engine/internal/docker/stdcopy"
-	"github.com/harness/lite-engine/internal/safego"
 	"github.com/sirupsen/logrus"
 
 	cerrdefs "github.com/containerd/errdefs"
 	"github.com/drone/runner-go/logger"
 	"github.com/drone/runner-go/pipeline/runtime"
 	"github.com/drone/runner-go/registry/auths"
-	"github.com/harness/lite-engine/logstream"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/network"
 	"github.com/moby/moby/client"
@@ -293,17 +291,8 @@ func (e *Docker) Run(ctx context.Context, pipelineConfig *spec.PipelineConfig, s
 	}
 	// start the execution in go routine if it's a detach step and not drone
 	if !isDrone && step.Detach {
-		safego.WithContext(ctx, "detached_container", func(ctx context.Context) {
-			ctxBg := context.Background()
-			var cancel context.CancelFunc
-			if deadline, ok := ctx.Deadline(); ok {
-				ctxBg, cancel = context.WithTimeout(ctxBg, time.Until(deadline))
-				defer cancel()
-			}
-			e.startContainer(ctxBg, step.ID, pipelineConfig.TTY, output, nil) //nolint:errcheck
-			if wr, ok := output.(logstream.Writer); ok {
-				wr.Close()
-			}
+		runDetached(ctx, output, DetachedExit(ctx), func(ctx context.Context) {
+			e.runDetachedContainer(ctx, step.ID, pipelineConfig.TTY, output)
 		})
 		return &runtime.State{Exited: false}, nil
 	}
@@ -327,32 +316,72 @@ func (e *Docker) Suspend(ctx context.Context, labels map[string]string) error {
 }
 
 func (e *Docker) startContainer(ctx context.Context, stepID string, tty bool, output io.Writer, logHandles *logutil.LogFileHandles) (*runtime.State, error) {
-	// start the container
 	startTime := time.Now()
-	logrus.WithContext(ctx).Infoln(fmt.Sprintf("Starting command on container for step %s", stepID))
-	var err error
-	for i := 0; i < startContainerRetries; i++ {
-		err = e.start(ctx, stepID)
-		if err != nil {
-			logrus.WithContext(ctx).WithError(err).Errorln(fmt.Sprintf("Error while starting container for the step %s, retry number %d", stepID, i+1))
-			time.Sleep(time.Second * startContainerRetrySleepDuration)
-		} else {
-			break
-		}
-	}
-
-	if err != nil {
+	if err := e.startWithRetry(ctx, stepID); err != nil {
 		return nil, errors.TrimExtraInfo(err)
 	}
 	// grab the logs from the container execution
-	err = e.logs(ctx, stepID, tty, output, logHandles)
-	if err != nil {
+	if err := e.logs(ctx, stepID, tty, output, logHandles); err != nil {
 		return nil, errors.TrimExtraInfo(err)
 	}
 	// wait for the response
 	state, err := e.waitRetry(ctx, stepID)
 	logrus.WithContext(ctx).Infoln(fmt.Sprintf("Completed command on container for step %s, took %.2f seconds", stepID, time.Since(startTime).Seconds()))
 	return state, err
+}
+
+// runDetachedContainer runs a detached container to completion and returns
+// only once Docker confirms it stopped (or ctx ends). Unlike startContainer,
+// a failure to stream logs does not end it: the container is already running
+// and whoever is waiting on this call needs to know when it really stops.
+func (e *Docker) runDetachedContainer(ctx context.Context, stepID string, tty bool, output io.Writer) {
+	if err := e.startWithRetry(ctx, stepID); err != nil {
+		return // never started, so there is nothing to wait for
+	}
+	if err := e.logs(ctx, stepID, tty, output, nil); err != nil {
+		logrus.WithContext(ctx).WithError(err).WithField("container", stepID).
+			Warnln("detached container is running without its logs being streamed")
+	}
+	e.waitUntilStopped(ctx, stepID)
+}
+
+// waitUntilStopped returns once the container has stopped, no longer exists, or
+// ctx ends. An error from Docker (a dropped connection, say) says nothing about
+// the container, which may well still be running, so it is retried with
+// backoff rather than taken as the end.
+func (e *Docker) waitUntilStopped(ctx context.Context, id string) {
+	backoff := detachedWaitMinBackoff
+	for {
+		_, err := e.waitRetry(ctx, id)
+		if err == nil || ctx.Err() != nil || cerrdefs.IsNotFound(err) {
+			return
+		}
+		logrus.WithContext(ctx).WithError(err).WithField("container", id).
+			Warnln("cannot tell whether the detached container stopped; retrying")
+		timer := time.NewTimer(backoff)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+		backoff = nextWaitBackoff(backoff, detachedWaitMaxBackoff)
+	}
+}
+
+// startWithRetry starts the container, retrying transient failures.
+func (e *Docker) startWithRetry(ctx context.Context, stepID string) error {
+	logrus.WithContext(ctx).Infoln(fmt.Sprintf("Starting command on container for step %s", stepID))
+	var err error
+	for i := 0; i < startContainerRetries; i++ {
+		err = e.start(ctx, stepID)
+		if err == nil {
+			return nil
+		}
+		logrus.WithContext(ctx).WithError(err).Errorln(fmt.Sprintf("Error while starting container for the step %s, retry number %d", stepID, i+1))
+		time.Sleep(time.Second * startContainerRetrySleepDuration)
+	}
+	return err
 }
 
 func (e *Docker) destroyStoppedContainers(ctx context.Context, labels map[string]string) error {
@@ -504,6 +533,7 @@ func (e *Docker) start(ctx context.Context, id string) error {
 // helper function emulates the `docker wait` command, blocking
 // until the container stops and returning the exit code.
 func (e *Docker) waitRetry(ctx context.Context, id string) (*runtime.State, error) {
+	backoff := waitRetryMinBackoff
 	for {
 		// if the context is canceled, meaning the
 		// pipeline timed out or was killed by the
@@ -521,6 +551,16 @@ func (e *Docker) waitRetry(ctx context.Context, id string) (*runtime.State, erro
 		logger.FromContext(ctx).
 			WithField("container", id).
 			Trace("docker wait exited unexpectedly")
+		// The container is still running, so the wait itself failed or ended
+		// early. Retrying at once would spin against the daemon; back off.
+		timer := time.NewTimer(backoff)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, ctx.Err()
+		case <-timer.C:
+		}
+		backoff = nextWaitBackoff(backoff, waitRetryMaxBackoff)
 	}
 }
 

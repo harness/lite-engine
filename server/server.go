@@ -9,13 +9,17 @@ package server
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"net/http"
 	"time"
 
 	"github.com/docker/go-connections/tlsconfig"
 	"github.com/sirupsen/logrus"
-	"golang.org/x/sync/errgroup"
 )
+
+// DefaultShutdownTimeout is how long a requested shutdown waits for requests
+// already being served.
+const DefaultShutdownTimeout = 30 * time.Second
 
 // A Server defines parameters for running an HTTPS/TLS server.
 type Server struct {
@@ -26,6 +30,9 @@ type Server struct {
 	KeyFile        string // Server key PEM file
 	ClientCertFile string // Trusted client certificate PEM file for client authentication
 	Insecure       bool   // run without TLS
+	// ShutdownTimeout bounds how long a requested shutdown waits for requests
+	// already being served; zero means DefaultShutdownTimeout.
+	ShutdownTimeout time.Duration
 }
 
 // Start initializes a server to respond to HTTPS/TLS network requests.
@@ -59,17 +66,43 @@ func (s *Server) Start(ctx context.Context) error {
 		ReadHeaderTimeout: 10 * time.Second, //nolint:mnd
 	}
 
-	var g errgroup.Group
-	g.Go(func() error {
+	listenErr := make(chan error, 1)
+	go func() {
 		if s.Insecure {
-			return srv.ListenAndServe()
+			listenErr <- srv.ListenAndServe()
+		} else {
+			listenErr <- srv.ListenAndServeTLS(s.CertFile, s.KeyFile)
 		}
-		return srv.ListenAndServeTLS(s.CertFile, s.KeyFile)
-	})
-	g.Go(func() error {
-		<-ctx.Done()
-		srv.Shutdown(ctx) //nolint: errcheck
+	}()
+
+	select {
+	case err := <-listenErr:
+		// The listener stopped without being asked to (for example the address
+		// is in use). Nothing else will ever end Start, so report it now.
+		return err
+	case <-ctx.Done():
+		s.drain(srv)
+		// net/http reports a requested shutdown as ErrServerClosed; stopping
+		// when asked to is the success case, not a failure.
+		if err := <-listenErr; !errors.Is(err, http.ErrServerClosed) {
+			return err
+		}
 		return nil
-	})
-	return g.Wait()
+	}
+}
+
+// drain stops srv gracefully. ctx is already canceled by the time shutdown is
+// requested, so waiting for in-flight requests (a /setup in progress, say)
+// needs a fresh, bounded context; once that runs out the rest are cut off.
+func (s *Server) drain(srv *http.Server) {
+	timeout := s.ShutdownTimeout
+	if timeout <= 0 {
+		timeout = DefaultShutdownTimeout
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	if err := srv.Shutdown(ctx); err != nil {
+		logrus.WithError(err).Warnln("server: requests still in flight at shutdown timeout; closing them")
+		srv.Close() //nolint:errcheck
+	}
 }
