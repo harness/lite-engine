@@ -20,8 +20,16 @@ var (
 	detachedWaitMaxBackoff = 30 * time.Second
 )
 
-// nextDetachedWaitBackoff doubles current, up to limit.
-func nextDetachedWaitBackoff(current, limit time.Duration) time.Duration {
+// Backoff between rounds of waitRetry when Docker's wait returned but the
+// container is still running (the wait itself failed), so a daemon that keeps
+// failing waits is not hammered with wait and inspect calls.
+var (
+	waitRetryMinBackoff = 100 * time.Millisecond
+	waitRetryMaxBackoff = 5 * time.Second
+)
+
+// nextWaitBackoff doubles current, up to limit.
+func nextWaitBackoff(current, limit time.Duration) time.Duration {
 	if next := current * 2; next < limit { //nolint:mnd
 		return next
 	}

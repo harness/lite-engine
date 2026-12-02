@@ -365,7 +365,7 @@ func (e *Docker) waitUntilStopped(ctx context.Context, id string) {
 			return
 		case <-timer.C:
 		}
-		backoff = nextDetachedWaitBackoff(backoff, detachedWaitMaxBackoff)
+		backoff = nextWaitBackoff(backoff, detachedWaitMaxBackoff)
 	}
 }
 
@@ -533,6 +533,7 @@ func (e *Docker) start(ctx context.Context, id string) error {
 // helper function emulates the `docker wait` command, blocking
 // until the container stops and returning the exit code.
 func (e *Docker) waitRetry(ctx context.Context, id string) (*runtime.State, error) {
+	backoff := waitRetryMinBackoff
 	for {
 		// if the context is canceled, meaning the
 		// pipeline timed out or was killed by the
@@ -550,6 +551,16 @@ func (e *Docker) waitRetry(ctx context.Context, id string) (*runtime.State, erro
 		logger.FromContext(ctx).
 			WithField("container", id).
 			Trace("docker wait exited unexpectedly")
+		// The container is still running, so the wait itself failed or ended
+		// early. Retrying at once would spin against the daemon; back off.
+		timer := time.NewTimer(backoff)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, ctx.Err()
+		case <-timer.C:
+		}
+		backoff = nextWaitBackoff(backoff, waitRetryMaxBackoff)
 	}
 }
 

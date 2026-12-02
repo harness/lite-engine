@@ -112,9 +112,12 @@ func runDetachedContainerCtx(ctx context.Context, t *testing.T, api *fakeContain
 
 func fastBackoff(t *testing.T) {
 	t.Helper()
-	minBackoff, maxBackoff := detachedWaitMinBackoff, detachedWaitMaxBackoff
+	min1, max1, min2, max2 := detachedWaitMinBackoff, detachedWaitMaxBackoff, waitRetryMinBackoff, waitRetryMaxBackoff
 	detachedWaitMinBackoff, detachedWaitMaxBackoff = time.Millisecond, 5*time.Millisecond
-	t.Cleanup(func() { detachedWaitMinBackoff, detachedWaitMaxBackoff = minBackoff, maxBackoff })
+	waitRetryMinBackoff, waitRetryMaxBackoff = time.Millisecond, 5*time.Millisecond
+	t.Cleanup(func() {
+		detachedWaitMinBackoff, detachedWaitMaxBackoff, waitRetryMinBackoff, waitRetryMaxBackoff = min1, max1, min2, max2
+	})
 }
 
 func TestRunDetachedContainer_HealthyContainerEndsWhenDockerSaysItStopped(t *testing.T) {
@@ -210,7 +213,53 @@ func TestRunDetachedContainer_AContainerDockerNoLongerKnowsHasStopped(t *testing
 }
 
 func TestNextDetachedWaitBackoff_DoublesUpToTheCap(t *testing.T) {
-	assert.Equal(t, 2*time.Second, nextDetachedWaitBackoff(time.Second, 30*time.Second))
-	assert.Equal(t, 30*time.Second, nextDetachedWaitBackoff(20*time.Second, 30*time.Second))
-	assert.Equal(t, 30*time.Second, nextDetachedWaitBackoff(30*time.Second, 30*time.Second))
+	assert.Equal(t, 2*time.Second, nextWaitBackoff(time.Second, 30*time.Second))
+	assert.Equal(t, 30*time.Second, nextWaitBackoff(20*time.Second, 30*time.Second))
+	assert.Equal(t, 30*time.Second, nextWaitBackoff(30*time.Second, 30*time.Second))
+}
+
+// If only the wait fails while Docker still says the container is running,
+// retrying immediately would hammer the daemon with wait and inspect calls.
+func TestRunDetachedContainer_AFailingWaitOnARunningContainerIsRetriedWithBackoff(t *testing.T) {
+	api := newFakeContainerAPI(nil)
+	api.waitDrops.Store(1 << 20) // every wait fails at once; inspect keeps succeeding and says "running"
+	done := runDetachedContainer(t, api)
+
+	time.Sleep(200 * time.Millisecond)
+
+	// With waits spaced by backoff (1ms doubling to a 5ms cap) a 200ms window
+	// holds at most a few dozen; the unthrottled loop makes hundreds or more.
+	assert.Less(t, api.waits.Load(), int64(100), "wait calls must be spaced by backoff")
+	select {
+	case <-done:
+		t.Fatal("reported the end while the container was still running")
+	default:
+	}
+	api.waitDrops.Store(0)
+	api.stop()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("never noticed the container stopped once waiting worked again")
+	}
+}
+
+func TestWaitRetry_StopsWaitingBetweenAttemptsWhenTheContextEnds(t *testing.T) {
+	fastBackoff(t)
+	waitRetryMinBackoff, waitRetryMaxBackoff = time.Hour, time.Hour // would block for an hour if not context-aware
+	api := newFakeContainerAPI(nil)
+	api.waitDrops.Store(1 << 20)
+	ctx, cancel := context.WithCancel(context.Background())
+	d := &Docker{client: api}
+	done := make(chan struct{})
+	go func() { defer close(done); _, _ = d.waitRetry(ctx, "step") }()
+	require.Eventually(t, func() bool { return api.waits.Load() >= 1 }, 5*time.Second, time.Millisecond)
+
+	cancel()
+
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("waitRetry kept sleeping after the context ended")
+	}
 }
