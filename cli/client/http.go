@@ -232,7 +232,7 @@ func (t *connTrace) log(ctx context.Context, err error, op, idField, idVal strin
 		WithField("tls_done_ms", traceMS(t.tlsDone)).
 		WithField("wrote_request_ms", traceMS(t.wroteRequest)). // -1 => request never fully sent
 		WithField("first_byte_ms", traceMS(t.firstByte)).       // -1 => no response byte ever received
-		Warnln(op + " deadline exceeded: connection trace")
+		Infoln(op + " deadline exceeded: connection trace")
 }
 
 func (c *HTTPClient) RetryStartStep(ctx context.Context, in *api.StartStepRequest, timeout time.Duration) (*api.StartStepResponse, error) {
