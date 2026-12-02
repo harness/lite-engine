@@ -76,7 +76,15 @@ func (s runtimeProcessStats) OpenFDs() (int, bool) {
 func (runtimeProcessStats) GC() GCStats {
 	var s debug.GCStats
 	debug.ReadGCStats(&s)
-	return GCStats{Cycles: uint64(max(s.NumGC, 0)), PauseTotal: s.PauseTotal}
+	return GCStats{Cycles: nonNegative(s.NumGC), PauseTotal: s.PauseTotal}
+}
+
+// nonNegative converts v to uint64, treating a (never expected) negative as 0.
+func nonNegative(v int64) uint64 {
+	if v < 0 {
+		return 0
+	}
+	return uint64(v)
 }
 
 // clampToInt64 converts v without wrapping to a negative number.

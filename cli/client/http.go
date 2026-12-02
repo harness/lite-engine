@@ -21,7 +21,6 @@ import (
 	"github.com/harness/lite-engine/api"
 	"github.com/harness/lite-engine/logger"
 	"github.com/sirupsen/logrus"
-	"golang.org/x/net/http2"
 )
 
 var (
@@ -32,9 +31,9 @@ var (
 // proactively probes idle connections, so a silently-dead conn (NAT/idle
 // timeout, server-side GOAWAY missed by client, etc.) only surfaces when the
 // next request stalls until the caller's context deadline. With these set,
-// the client sends a PING after ReadIdleTimeout of conn-level idleness; if
+// the client sends a PING after http2ReadIdleTimeout of conn-level idleness; if
 // the peer doesn't ACK within PingTimeout, the conn is closed and the next
-// request dials a fresh one. See: https://pkg.go.dev/golang.org/x/net/http2
+// request dials a fresh one. See: https://pkg.go.dev/net/http#HTTP2Config
 const (
 	http2ReadIdleTimeout = 15 * time.Second
 	http2PingTimeout     = 5 * time.Second
@@ -73,11 +72,22 @@ func NewHTTPClient(endpoint, serverName, caCertFile, tlsCertFile, tlsKeyFile str
 	tlsConfig.RootCAs = x509.NewCertPool()
 	tlsConfig.RootCAs.AppendCertsFromPEM([]byte(caCertFile))
 
+	transport := newTransport(tlsConfig)
+	return &HTTPClient{
+		Client: &http.Client{
+			Transport: transport,
+		},
+		Endpoint: endpoint,
+	}, nil
+}
+
+// newTransport builds the HTTP transport used to talk to lite-engine.
+func newTransport(tlsConfig *tls.Config) *http.Transport {
 	dialer := &net.Dialer{
 		Timeout:   30 * time.Second, //nolint:mnd
 		KeepAlive: 30 * time.Second, //nolint:mnd
 	}
-	transport := &http.Transport{
+	return &http.Transport{
 		Proxy:                 http.ProxyFromEnvironment,
 		DialContext:           dialer.DialContext,
 		ForceAttemptHTTP2:     true,
@@ -86,20 +96,14 @@ func NewHTTPClient(endpoint, serverName, caCertFile, tlsCertFile, tlsKeyFile str
 		TLSClientConfig:       tlsConfig,
 		TLSHandshakeTimeout:   10 * time.Second, //nolint:mnd
 		ExpectContinueTimeout: 1 * time.Second,
-	}
-	// Enable HTTP/2 keepalive pings so the client proactively detects dead
-	// connections instead of stalling on a stale stream until the caller's
-	// context deadline fires.
-	if h2t, h2err := http2.ConfigureTransports(transport); h2err == nil && h2t != nil {
-		h2t.ReadIdleTimeout = http2ReadIdleTimeout
-		h2t.PingTimeout = http2PingTimeout
-	}
-	return &HTTPClient{
-		Client: &http.Client{
-			Transport: transport,
+		// Enable HTTP/2 keepalive pings so the client proactively detects dead
+		// connections instead of stalling on a stale stream until the caller's
+		// context deadline fires.
+		HTTP2: &http.HTTP2Config{
+			SendPingTimeout: http2ReadIdleTimeout,
+			PingTimeout:     http2PingTimeout,
 		},
-		Endpoint: endpoint,
-	}, nil
+	}
 }
 
 // HTTPClient provides an http service client.

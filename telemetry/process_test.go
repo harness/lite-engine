@@ -2,6 +2,7 @@ package telemetry
 
 import (
 	"context"
+	"math"
 	"os"
 	"runtime"
 	"sync"
@@ -301,4 +302,11 @@ func TestSampling_ConcurrentSamplesAndCollectionAreRaceFree(t *testing.T) {
 		}
 	}()
 	wg.Wait()
+}
+
+func TestNonNegative(t *testing.T) {
+	assert.Equal(t, uint64(0), nonNegative(-5))
+	assert.Equal(t, uint64(0), nonNegative(0))
+	assert.Equal(t, uint64(42), nonNegative(42))
+	assert.Equal(t, uint64(math.MaxInt64), nonNegative(math.MaxInt64))
 }
