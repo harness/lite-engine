@@ -5,15 +5,31 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/harness/lite-engine/api"
+	"github.com/harness/lite-engine/logger"
+	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+type captureHook struct {
+	entries []*logrus.Entry
+}
+
+func (h *captureHook) Levels() []logrus.Level {
+	return logrus.AllLevels
+}
+
+func (h *captureHook) Fire(entry *logrus.Entry) error {
+	h.entries = append(h.entries, entry)
+	return nil
+}
 
 // closeResp closes the response body if present. do() already drains and
 // closes the body internally, but the returned *http.Response still satisfies
@@ -373,4 +389,35 @@ func TestHTTPClient_ConcurrentRequestCancellation(t *testing.T) {
 		}(i)
 	}
 	wg.Wait()
+}
+
+func TestHealth_DeadlineExceeded_LogsAtInfoLevel(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+
+	hook := &captureHook{}
+	log := logrus.New()
+	log.SetLevel(logrus.TraceLevel)
+	log.AddHook(hook)
+
+	ctx := logger.WithContext(context.Background(), logrus.NewEntry(log))
+	ctx, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+	defer cancel()
+
+	client := newTestClient(srv.URL)
+	_, err := client.Health(ctx, &api.HealthRequest{})
+	require.Error(t, err)
+
+	var found bool
+	for _, e := range hook.entries {
+		if strings.Contains(e.Message, "Health deadline exceeded: connection trace") {
+			assert.Equal(t, logrus.InfoLevel, e.Level,
+				"connTrace.log should emit at Info level, not %s", e.Level)
+			found = true
+			break
+		}
+	}
+	assert.True(t, found, "expected 'Health deadline exceeded: connection trace' log entry, got %d entries", len(hook.entries))
 }
