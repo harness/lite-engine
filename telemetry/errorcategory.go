@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"runtime"
 	"strings"
 	"syscall"
 )
@@ -37,6 +38,7 @@ const (
 	errCategoryUnauthorized      errCategory = "unauthorized"
 	errCategoryDiskFull          errCategory = "disk_full"
 	errCategoryNetwork           errCategory = "network"
+	errCategoryRuntimePanic      errCategory = "runtime_error"
 	errCategoryOther             errCategory = "other"
 )
 
@@ -44,7 +46,7 @@ const (
 var allErrCategories = []errCategory{
 	errCategoryNone, errCategoryTimeout, errCategoryCanceled, errCategoryDNS, errCategoryConnectionRefused,
 	errCategoryConnectionReset, errCategoryEOF, errCategoryNotFound, errCategoryPermissionDenied,
-	errCategoryUnauthorized, errCategoryDiskFull, errCategoryNetwork, errCategoryOther,
+	errCategoryUnauthorized, errCategoryDiskFull, errCategoryNetwork, errCategoryRuntimePanic, errCategoryOther,
 }
 
 // typedErrorCategories are checked in order against the error chain.
@@ -52,6 +54,8 @@ var typedErrorCategories = []struct {
 	category errCategory
 	matches  func(error) bool
 }{
+	// a panic raised by the Go runtime itself (nil dereference, index out of range)
+	{errCategoryRuntimePanic, func(err error) bool { var re runtime.Error; return errors.As(err, &re) }},
 	{errCategoryTimeout, func(err error) bool {
 		var ne net.Error
 		return errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &ne) && ne.Timeout())

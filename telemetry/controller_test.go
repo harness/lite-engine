@@ -268,15 +268,15 @@ func TestController_ShipsLogsWithVMIdentity(t *testing.T) {
 	h := newControllerHarness(t, false)
 	require.NoError(t, h.ctrl.Start(enabledConfig()))
 
-	h.logger.WithField("step", "build").Info("hello")
+	h.logger.WithField(fieldStepID, "build").Info(knownEvent)
 	h.logger.Debug("below the default level")
 	require.NoError(t, h.ctrl.Flush(context.Background()))
 
 	logs := h.logs.snapshot()
 	require.Len(t, logs, 1)
-	assert.Equal(t, "hello", logs[0].body)
+	assert.Equal(t, knownEvent, logs[0].body)
 	assert.Equal(t, "vm-9", logs[0].attrs["vm_id"])
-	assert.Equal(t, "build", logs[0].attrs["step"])
+	assert.Equal(t, "build", logs[0].attrs[fieldStepID])
 }
 
 func TestController_StartIsIdempotentAndFirstConfigWins(t *testing.T) {

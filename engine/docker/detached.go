@@ -13,6 +13,21 @@ import (
 	"github.com/harness/lite-engine/logstream"
 )
 
+// Backoff between attempts to learn a detached container's state while Docker
+// is unreachable. They are variables so tests need not wait in real time.
+var (
+	detachedWaitMinBackoff = time.Second
+	detachedWaitMaxBackoff = 30 * time.Second
+)
+
+// nextDetachedWaitBackoff doubles current, up to limit.
+func nextDetachedWaitBackoff(current, limit time.Duration) time.Duration {
+	if next := current * 2; next < limit { //nolint:mnd
+		return next
+	}
+	return limit
+}
+
 type detachedExitKey struct{}
 
 // WithDetachedExit returns a context that asks Docker.Run to call onExit once

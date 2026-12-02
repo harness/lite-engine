@@ -342,7 +342,31 @@ func (e *Docker) runDetachedContainer(ctx context.Context, stepID string, tty bo
 		logrus.WithContext(ctx).WithError(err).WithField("container", stepID).
 			Warnln("detached container is running without its logs being streamed")
 	}
-	e.waitRetry(ctx, stepID) //nolint:errcheck
+	e.waitUntilStopped(ctx, stepID)
+}
+
+// waitUntilStopped returns once the container has stopped, no longer exists, or
+// ctx ends. An error from Docker (a dropped connection, say) says nothing about
+// the container, which may well still be running, so it is retried with
+// backoff rather than taken as the end.
+func (e *Docker) waitUntilStopped(ctx context.Context, id string) {
+	backoff := detachedWaitMinBackoff
+	for {
+		_, err := e.waitRetry(ctx, id)
+		if err == nil || ctx.Err() != nil || cerrdefs.IsNotFound(err) {
+			return
+		}
+		logrus.WithContext(ctx).WithError(err).WithField("container", id).
+			Warnln("cannot tell whether the detached container stopped; retrying")
+		timer := time.NewTimer(backoff)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+		backoff = nextDetachedWaitBackoff(backoff, detachedWaitMaxBackoff)
+	}
 }
 
 // startWithRetry starts the container, retrying transient failures.

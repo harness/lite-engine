@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	cerrdefs "github.com/containerd/errdefs"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/client"
 	"github.com/stretchr/testify/assert"
@@ -29,6 +30,12 @@ type fakeContainerAPI struct {
 	waits    atomic.Int64
 	inspects atomic.Int64
 	running  atomic.Bool
+
+	// A dropped Docker connection: the first waitDrops waits fail at once and
+	// the first inspectDrops inspects fail, as when the daemon socket blips.
+	waitDrops    atomic.Int64
+	inspectDrops atomic.Int64
+	inspectErr   error // when set, every inspect fails with it
 }
 
 func newFakeContainerAPI(logsErr error) *fakeContainerAPI {
@@ -53,15 +60,34 @@ func (f *fakeContainerAPI) ContainerLogs(context.Context, string, client.Contain
 	return io.NopCloser(strings.NewReader("")), nil
 }
 
-func (f *fakeContainerAPI) ContainerWait(_ context.Context, _ string, _ client.ContainerWaitOptions) client.ContainerWaitResult {
+func (f *fakeContainerAPI) ContainerWait(ctx context.Context, _ string, _ client.ContainerWaitOptions) client.ContainerWaitResult {
 	f.waits.Add(1)
+	if f.waitDrops.Add(-1) >= 0 {
+		failed := make(chan error, 1)
+		failed <- errors.New("connection to the Docker daemon dropped")
+		return client.ContainerWaitResult{Result: make(chan container.WaitResponse), Error: failed}
+	}
 	result := make(chan container.WaitResponse, 1)
-	go func() { <-f.stopped; result <- container.WaitResponse{} }()
-	return client.ContainerWaitResult{Result: result, Error: make(chan error)}
+	failed := make(chan error, 1)
+	go func() { // like the real client, give up when the request's context ends
+		select {
+		case <-f.stopped:
+			result <- container.WaitResponse{}
+		case <-ctx.Done():
+			failed <- ctx.Err()
+		}
+	}()
+	return client.ContainerWaitResult{Result: result, Error: failed}
 }
 
 func (f *fakeContainerAPI) ContainerInspect(context.Context, string, client.ContainerInspectOptions) (client.ContainerInspectResult, error) {
 	f.inspects.Add(1)
+	if f.inspectErr != nil {
+		return client.ContainerInspectResult{}, f.inspectErr
+	}
+	if f.inspectDrops.Add(-1) >= 0 {
+		return client.ContainerInspectResult{}, errors.New("connection to the Docker daemon dropped")
+	}
 	var res client.ContainerInspectResult
 	res.Container.State = &container.State{Running: f.running.Load()}
 	return res, nil
@@ -69,13 +95,26 @@ func (f *fakeContainerAPI) ContainerInspect(context.Context, string, client.Cont
 
 func runDetachedContainer(t *testing.T, api *fakeContainerAPI) (exited <-chan struct{}) {
 	t.Helper()
+	return runDetachedContainerCtx(context.Background(), t, api)
+}
+
+func runDetachedContainerCtx(ctx context.Context, t *testing.T, api *fakeContainerAPI) (exited <-chan struct{}) {
+	t.Helper()
+	fastBackoff(t)
 	done := make(chan struct{})
 	d := &Docker{client: api}
 	go func() {
 		defer close(done)
-		d.runDetachedContainer(context.Background(), "step", false, io.Discard)
+		d.runDetachedContainer(ctx, "step", false, io.Discard)
 	}()
 	return done
+}
+
+func fastBackoff(t *testing.T) {
+	t.Helper()
+	minBackoff, maxBackoff := detachedWaitMinBackoff, detachedWaitMaxBackoff
+	detachedWaitMinBackoff, detachedWaitMaxBackoff = time.Millisecond, 5*time.Millisecond
+	t.Cleanup(func() { detachedWaitMinBackoff, detachedWaitMaxBackoff = minBackoff, maxBackoff })
 }
 
 func TestRunDetachedContainer_HealthyContainerEndsWhenDockerSaysItStopped(t *testing.T) {
@@ -117,4 +156,61 @@ func TestRunDetachedContainer_FailureToAttachLogsDoesNotEndTheStepEarly(t *testi
 		t.Fatal("never noticed the container stopped")
 	}
 	assert.GreaterOrEqual(t, api.inspects.Load(), int64(1))
+}
+
+// A blip in the connection to the Docker daemon says nothing about the
+// container, which is still running: keep waiting rather than report an exit.
+func TestRunDetachedContainer_ADroppedDockerConnectionDoesNotEndTheStepEarly(t *testing.T) {
+	api := newFakeContainerAPI(nil)
+	api.waitDrops.Store(3)
+	api.inspectDrops.Store(3)
+	done := runDetachedContainer(t, api)
+
+	select {
+	case <-done:
+		t.Fatal("reported the end after a transient Docker error while the container was still running")
+	case <-time.After(150 * time.Millisecond):
+	}
+	require.GreaterOrEqual(t, api.inspects.Load(), int64(3), "it kept retrying through the outage")
+	api.stop()
+
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("never noticed the container stopped once Docker recovered")
+	}
+}
+
+func TestRunDetachedContainer_StopsRetryingWhenTheContextEnds(t *testing.T) {
+	api := newFakeContainerAPI(nil)
+	api.inspectErr = errors.New("daemon unreachable")
+	ctx, cancel := context.WithCancel(context.Background())
+	done := runDetachedContainerCtx(ctx, t, api)
+	time.Sleep(30 * time.Millisecond)
+
+	cancel()
+
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("kept retrying after the pipeline was canceled")
+	}
+}
+
+func TestRunDetachedContainer_AContainerDockerNoLongerKnowsHasStopped(t *testing.T) {
+	api := newFakeContainerAPI(nil)
+	api.waitDrops.Store(1 << 20)          // Docker rejects waits on a removed container at once...
+	api.inspectErr = cerrdefs.ErrNotFound // ...and has no record of it either (e.g. destroy removed it)
+
+	select {
+	case <-runDetachedContainer(t, api):
+	case <-time.After(5 * time.Second):
+		t.Fatal("kept waiting for a container that no longer exists")
+	}
+}
+
+func TestNextDetachedWaitBackoff_DoublesUpToTheCap(t *testing.T) {
+	assert.Equal(t, 2*time.Second, nextDetachedWaitBackoff(time.Second, 30*time.Second))
+	assert.Equal(t, 30*time.Second, nextDetachedWaitBackoff(20*time.Second, 30*time.Second))
+	assert.Equal(t, 30*time.Second, nextDetachedWaitBackoff(30*time.Second, 30*time.Second))
 }

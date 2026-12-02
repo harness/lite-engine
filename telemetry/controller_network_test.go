@@ -175,17 +175,17 @@ func TestNetwork_LogsArriveOnTheLogsEndpointWithVMIdentity(t *testing.T) {
 	c := networkController(t, logger)
 	require.NoError(t, c.Start(networkConfig(rx.server.URL)))
 
-	logger.WithField("step", "build").Info("hello over the wire")
+	logger.WithField(fieldStepID, "build").Info(knownEvent)
 	require.NoError(t, c.Flush(context.Background()))
 
 	rx.mu.Lock()
 	defer rx.mu.Unlock()
 	require.NotEmpty(t, rx.logs)
 	rec := rx.logs[0].ResourceLogs[0].ScopeLogs[0].LogRecords[0]
-	assert.Equal(t, "hello over the wire", rec.Body.GetStringValue())
+	assert.Equal(t, knownEvent, rec.Body.GetStringValue())
 	attrs := pbAttrs(rec.Attributes)
 	assert.Equal(t, "vm-net", attrs["vm_id"])
-	assert.Equal(t, "build", attrs["step"])
+	assert.Equal(t, "build", attrs[fieldStepID])
 }
 
 // closedPortURL returns an endpoint where nothing listens (connection refused).

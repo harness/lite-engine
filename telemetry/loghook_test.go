@@ -79,14 +79,14 @@ func TestLogHook_ShipsMessageSeverityTimestampAndFields(t *testing.T) {
 	logger, exp := newHookHarness(t, logrus.InfoLevel)
 	when := time.Date(2026, 11, 24, 10, 0, 0, 0, time.UTC)
 
-	logger.WithTime(when).WithFields(logrus.Fields{"step": "build", "attempt": 3, fieldError: errors.New("503")}).Warn("upload failed")
+	logger.WithTime(when).WithFields(logrus.Fields{fieldStepID: "build", "attempt": 3, fieldError: errors.New("503")}).Warn(knownEvent)
 
 	logs := exp.snapshot()
 	require.Len(t, logs, 1)
-	assert.Equal(t, "upload failed", logs[0].body)
+	assert.Equal(t, knownEvent, logs[0].body)
 	assert.Equal(t, otellog.SeverityWarn, logs[0].severity)
 	assert.True(t, when.Equal(logs[0].ts))
-	assert.Equal(t, "build", logs[0].attrs["step"])
+	assert.Equal(t, "build", logs[0].attrs[fieldStepID])
 	assert.Equal(t, "3", logs[0].attrs["attempt"])
 	assert.Equal(t, string(errCategoryOther), logs[0].attrs[fieldError], "errors ship as a category, never as their message")
 }
@@ -126,11 +126,11 @@ func TestLogHook_DropsLevelsBelowTheMinimum(t *testing.T) {
 
 	logger.Debug("noise")
 	logger.Trace("more noise")
-	logger.Info("signal")
+	logger.Info(knownEvent)
 
 	logs := exp.snapshot()
 	require.Len(t, logs, 1)
-	assert.Equal(t, "signal", logs[0].body)
+	assert.Equal(t, knownEvent, logs[0].body)
 }
 
 // Telemetry's own diagnostics (export failures) are logged through logrus too;
@@ -139,11 +139,11 @@ func TestLogHook_DoesNotShipTelemetryDiagnostics(t *testing.T) {
 	logger, exp := newHookHarness(t, logrus.InfoLevel)
 
 	logger.WithField(diagnosticField, true).Warn("otlp export failed")
-	logger.Info("real log")
+	logger.Info(knownEvent)
 
 	logs := exp.snapshot()
 	require.Len(t, logs, 1)
-	assert.Equal(t, "real log", logs[0].body)
+	assert.Equal(t, knownEvent, logs[0].body)
 }
 
 type panickingLogger struct{ embedded.Logger }
@@ -231,7 +231,7 @@ func TestLogHook_ShipsOnlyAllowlistedFields(t *testing.T) {
 	logger, exp := newHookHarness(t, logrus.InfoLevel)
 
 	logger.WithFields(logrus.Fields{
-		"step_id":     "step_1",
+		fieldStepID:   "step_1",
 		"error":       errors.New("503"),
 		"cfg":         "should not leave the VM",
 		"my_password": "hunter2",
@@ -240,7 +240,7 @@ func TestLogHook_ShipsOnlyAllowlistedFields(t *testing.T) {
 
 	logs := exp.snapshot()
 	require.Len(t, logs, 1)
-	assert.Equal(t, "step_1", logs[0].attrs["step_id"])
+	assert.Equal(t, "step_1", logs[0].attrs[fieldStepID])
 	assert.Equal(t, string(errCategoryOther), logs[0].attrs[fieldError])
 	assert.Equal(t, "vm-7", logs[0].attrs["vm_id"])
 	assert.NotContains(t, logs[0].attrs, "cfg")
@@ -298,30 +298,30 @@ func TestLogHook_ShipsTheWatchdogFields(t *testing.T) {
 func TestLogHook_BoundsTheSizeOfEachAttribute(t *testing.T) {
 	logger, exp := newHookHarness(t, logrus.InfoLevel)
 
-	logger.WithField("name", strings.Repeat("x", 10*maxAttributeLen)).Warn("huge value")
+	logger.WithField("key", strings.Repeat("x", 10*maxAttributeLen)).Warn("huge value")
 
 	logs := exp.snapshot()
 	require.Len(t, logs, 1)
-	assert.LessOrEqual(t, len(logs[0].attrs["name"]), maxAttributeLen+len(truncationMarker))
-	assert.True(t, strings.HasSuffix(logs[0].attrs["name"], truncationMarker))
+	assert.LessOrEqual(t, len(logs[0].attrs["key"]), maxAttributeLen+len(truncationMarker))
+	assert.True(t, strings.HasSuffix(logs[0].attrs["key"], truncationMarker))
 }
 
 func TestLogHook_TruncationKeepsValidUTF8(t *testing.T) {
 	logger, exp := newHookHarness(t, logrus.InfoLevel)
 
-	logger.WithField("name", strings.Repeat("é", maxAttributeLen)).Warn("multibyte")
+	logger.WithField("key", strings.Repeat("é", maxAttributeLen)).Warn("multibyte")
 
 	logs := exp.snapshot()
 	require.Len(t, logs, 1)
-	assert.True(t, utf8.ValidString(logs[0].attrs["name"]))
+	assert.True(t, utf8.ValidString(logs[0].attrs["key"]))
 }
 
 func TestLogHook_ShortValuesAreNotTouched(t *testing.T) {
 	logger, exp := newHookHarness(t, logrus.InfoLevel)
 
-	logger.WithField("name", "short").Warn("fine")
+	logger.WithField("key", "short").Warn("fine")
 
-	assert.Equal(t, "short", exp.snapshot()[0].attrs["name"])
+	assert.Equal(t, "short", exp.snapshot()[0].attrs["key"])
 }
 
 // The log-upload path logs the transport error, whose text is the full signed
@@ -330,8 +330,8 @@ func TestLogHook_ErrorsShipAsACategoryNotAsText(t *testing.T) {
 	logger, exp := newHookHarness(t, logrus.InfoLevel)
 	signed := &url.Error{Op: "Put", URL: "https://store.example.com/blob?sig=SECRET-SIGNATURE&token=SECRET-TOKEN", Err: context.DeadlineExceeded}
 
-	logger.WithField(fieldError, signed).Warn("upload failed")
-	logger.WithField(fieldError, "Put https://store.example.com/blob?sig=SECRET-SIGNATURE: connection refused").Warn("upload failed")
+	logger.WithField(fieldError, signed).Warn(knownEvent)
+	logger.WithField(fieldError, "Put https://store.example.com/blob?sig=SECRET-SIGNATURE: connection refused").Warn(knownEvent)
 
 	logs := exp.snapshot()
 	require.Len(t, logs, 2)
@@ -341,4 +341,57 @@ func TestLogHook_ErrorsShipAsACategoryNotAsText(t *testing.T) {
 		assert.NotContains(t, fmt.Sprint(l.attrs), "SECRET")
 		assert.NotContains(t, fmt.Sprint(l.attrs), "store.example.com")
 	}
+}
+
+// ---- message bodies ------------------------------------------------------------
+
+func TestLogHook_FormattedMessagesShipOnlyTheirStaticBeginning(t *testing.T) {
+	logger, exp := newHookHarness(t, logrus.InfoLevel)
+
+	logger.Warnf("failed to install git: fetch %q: %v", "/home/runner/_plugins/SECRET-PLUGIN-PATH", errors.New("https://dl.example.com/x?sig=SECRET"))
+	logger.Warn("downloading plugin from /home/runner/_plugins/SECRET-PLUGIN-PATH")
+
+	logs := exp.snapshot()
+	require.Len(t, logs, 2)
+	assert.Equal(t, "failed to install git:", logs[0].body)
+	assert.Equal(t, unclassifiedBody, logs[1].body)
+	for _, l := range logs {
+		assert.NotContains(t, l.body+fmt.Sprint(l.attrs), "SECRET")
+	}
+}
+
+// panic values are arbitrary: they can be an error carrying a URL or a string
+// built from customer data. They ship as a category.
+func TestLogHook_PanicValuesShipAsACategory(t *testing.T) {
+	logger, exp := newHookHarness(t, logrus.InfoLevel)
+
+	logger.WithField("panic", "boom: https://x.example.com/?sig=SECRET").Error("Goroutine panic recovered")
+	logger.WithField("panic", errors.New("https://x.example.com/?sig=SECRET: connection refused")).Error("Goroutine panic recovered")
+	var arr []int
+	idx := 5
+	func() {
+		defer func() { logger.WithField("panic", recover()).Error("Goroutine panic recovered") }()
+		_ = arr[idx]
+	}()
+
+	logs := exp.snapshot()
+	require.Len(t, logs, 3)
+	assert.Equal(t, string(errCategoryOther), logs[0].attrs["panic"])
+	assert.Equal(t, string(errCategoryConnectionRefused), logs[1].attrs["panic"])
+	assert.Equal(t, string(errCategoryRuntimePanic), logs[2].attrs["panic"])
+	for _, l := range logs {
+		assert.NotContains(t, fmt.Sprint(l.attrs), "SECRET")
+	}
+}
+
+// Names a customer gives their steps and streams are theirs; the id identifies.
+func TestLogHook_CustomerChosenNamesDoNotShip(t *testing.T) {
+	logger, exp := newHookHarness(t, logrus.InfoLevel)
+
+	logger.WithFields(logrus.Fields{"step": "deploy-for-ACME-corp", "name": "ACME secret job", fieldStepID: "s1"}).Warn(knownEvent)
+
+	attrs := exp.snapshot()[0].attrs
+	assert.Equal(t, "s1", attrs[fieldStepID])
+	assert.NotContains(t, attrs, "step")
+	assert.NotContains(t, attrs, "name")
 }

@@ -32,23 +32,28 @@ const (
 	truncationMarker = "...[truncated]"
 )
 
+// fieldError and fieldPanic hold values that can carry anything (error text with
+// signed URLs, a panic raised with a string built from customer data). They are
+// shipped as an errCategory, never as the value.
+const (
+	fieldError  = "error"
+	fieldPanic  = "panic"
+	fieldStepID = "step_id"
+)
+
 // shippedFields are the only logrus fields that leave the VM. Everything else
 // is dropped: lite-engine logs structs and maps freely (a failed setup logs the
 // whole pipeline config, with env values and client keys), so shipping fields
 // is opt-in. Add a key here only when it can never hold a secret.
-// fieldError is the logrus key under which errors are logged. It is shipped as
-// an errCategory, never as the error text.
-const fieldError = "error"
-
 var shippedFields = map[string]struct{}{
 	// identifiers
-	"step_id": {}, "step": {}, "name": {}, "id": {}, "container": {}, "key": {},
+	fieldStepID: {}, "id": {}, "container": {}, "key": {},
 	"le_log_key": {}, "memory_metrics_log_key": {},
 	// outcomes and timings
 	fieldError: {}, "latency": {}, "duration": {}, "time": {}, "retry_num": {}, "attempt": {}, "attempts": {},
 	"status": {}, "status_code": {}, "exit_code": {}, "exitCode": {}, "exited": {}, "oom_killed": {}, "size": {},
 	// crashes
-	"panic": {}, "goroutine": {},
+	fieldPanic: {}, "goroutine": {},
 	// the watchdog's own events
 	fieldResource: {}, fieldValue: {}, fieldLimit: {}, fieldReminder: {},
 }
@@ -91,7 +96,7 @@ func (h *logHook) emit(entry *logrus.Entry) {
 	rec.SetObservedTimestamp(time.Now())
 	rec.SetSeverity(severityOf(entry.Level))
 	rec.SetSeverityText(entry.Level.String())
-	rec.SetBody(attribute.StringValue(entry.Message))
+	rec.SetBody(attribute.StringValue(exportableBody(entry.Message)))
 	rec.AddAttributes(h.attributes(entry)...)
 	h.logger.Emit(context.Background(), rec)
 }
@@ -102,8 +107,7 @@ func (h *logHook) attributes(entry *logrus.Entry) []attribute.KeyValue {
 		if _, shipped := shippedFields[key]; !shipped {
 			continue // this also drops vm_id: identity is ours to assert, not the log line's
 		}
-		if key == fieldError {
-			// error text can embed signed URLs; ship what kind of failure it was.
+		if key == fieldError || key == fieldPanic {
 			attrs = append(attrs, attribute.String(key, string(categorizeError(value))))
 			continue
 		}
