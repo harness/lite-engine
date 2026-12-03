@@ -55,6 +55,18 @@ func ParseSavings(workspace string, log *logrus.Logger, envs map[string]string) 
 	return cacheState, reports, totalDurationMs, nil
 }
 
+// defaultSharedEngineVolPath mirrors pipeline.GetSharedVolPath() / harness-cache
+// helper_bi.sharedEngineVolPathFn.
+func defaultSharedEngineVolPath(envs map[string]string) string {
+	if workdir := envValue(envs, "HARNESS_WORKDIR"); workdir != "" {
+		return filepath.Join(workdir, "tmp", "engine")
+	}
+	return "/tmp/engine"
+}
+
+// sharedEngineVolPath is overridable in tests.
+var sharedEngineVolPath = defaultSharedEngineVolPath
+
 func findReportFiles(workspace string, envs map[string]string) []string {
 	candidates := make([]string, 0)
 	seen := make(map[string]struct{})
@@ -73,6 +85,12 @@ func findReportFiles(workspace string, envs map[string]string) []string {
 
 	if explicit := envValue(envs, "HARNESS_GO_CACHE_REPORT_PATH"); explicit != "" {
 		add(explicit)
+	}
+	// Prefer the LE shared engine volume (mounted into containerized steps on
+	// hosted/VM/local Docker). Same location bi-go uses so host-side LE can
+	// read the report after the step. K8s has no /tmp/engine — skipped.
+	if eng := sharedEngineVolPath(envs); eng != "" {
+		add(filepath.Join(eng, "go-cache-report.json"))
 	}
 	if tmpPath := envValue(envs, "HARNESS_TMP_PATH"); tmpPath != "" {
 		isolated := isolateSharedTmpWithEnvs(tmpPath, envs)
