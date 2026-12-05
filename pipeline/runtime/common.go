@@ -342,8 +342,19 @@ func GetReplacer(
 func GetReplacerWithOptimizedClient(
 	cfg *api.LogConfig, logKey, name string, secrets []string,
 ) logstream.Writer {
+	return GetReplacerWithOptimizedClientFromEnvs(cfg, logKey, name, secrets, nil)
+}
+
+// GetReplacerWithOptimizedClientFromEnvs is the runner entry point that also
+// stamps PLUGIN_HARNESS_LOG_SERVICE_CUSTOM_KAFKA_TOPIC from the execute payload
+// env map onto log-service writes, matching getLogStreamWriter in the pod.
+// livelog still uses context.Background() so abort does not cancel Open/Close/flush.
+func GetReplacerWithOptimizedClientFromEnvs(
+	cfg *api.LogConfig, logKey, name string, secrets []string, envs map[string]string,
+) logstream.Writer {
 	client := getLogServiceClient(cfg, true)
-	wc := livelog.New(context.Background(), client, logKey, name, []logstream.Nudge{}, false, cfg.TrimNewLineSuffix, cfg.SkipOpeningStream, cfg.SkipClosingStream)
+	logCtx := remote.WithCustomKafkaTopic(context.Background(), remote.CustomKafkaTopicFromEnvs(envs))
+	wc := livelog.New(logCtx, client, logKey, name, []logstream.Nudge{}, false, cfg.TrimNewLineSuffix, cfg.SkipOpeningStream, cfg.SkipClosingStream)
 	return logstream.NewReplacer(wc, secrets)
 }
 
