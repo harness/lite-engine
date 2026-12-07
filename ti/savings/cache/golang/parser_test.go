@@ -11,6 +11,17 @@ import (
 	"github.com/sirupsen/logrus"
 )
 
+// JSON field names reused across savings-report test payloads (goconst).
+const (
+	jsonVersion     = "version"
+	jsonGets        = "gets"
+	jsonHits        = "hits"
+	jsonMisses      = "misses"
+	jsonPuts        = "puts"
+	jsonDurationMs  = "duration_ms"
+	envGoReportPath = "HARNESS_GO_CACHE_REPORT_PATH"
+)
+
 func TestParseSavings_Optimized(t *testing.T) {
 	workspace := t.TempDir()
 	reportPath := filepath.Join(workspace, ".harness", "go-cache-report.json")
@@ -18,15 +29,15 @@ func TestParseSavings_Optimized(t *testing.T) {
 		t.Fatal(err)
 	}
 	payload := map[string]any{
-		"version":            1,
+		jsonVersion:          1,
 		"mode":               "bundled",
-		"gets":               10,
-		"hits":               8,
-		"misses":             2,
-		"puts":               1,
+		jsonGets:             10,
+		jsonHits:             8,
+		jsonMisses:           2,
+		jsonPuts:             1,
 		"bytes_restored":     1000,
 		"bytes_stored":       100,
-		"duration_ms":        1500,
+		jsonDurationMs:       1500,
 		"started_at_unix_ms": 1,
 		"ended_at_unix_ms":   2,
 	}
@@ -85,7 +96,7 @@ func TestIsolateSharedTmpForLocalInfra(t *testing.T) {
 func TestParseSavings_CloudVMStepEnvsFindsIsolatedReport(t *testing.T) {
 	t.Setenv("HARNESS_TMP_PATH", "")
 	t.Setenv("HARNESS_EXECUTION_ID", "")
-	t.Setenv("HARNESS_GO_CACHE_REPORT_PATH", "")
+	t.Setenv(envGoReportPath, "")
 	orig := sharedEngineVolPath
 	sharedEngineVolPath = func(map[string]string) string { return filepath.Join(t.TempDir(), "missing-engine") }
 	t.Cleanup(func() { sharedEngineVolPath = orig })
@@ -99,12 +110,12 @@ func TestParseSavings_CloudVMStepEnvsFindsIsolatedReport(t *testing.T) {
 
 	reportPath := filepath.Join(reportDir, "go-cache-report.json")
 	payload := map[string]any{
-		"version":     1,
-		"gets":        4,
-		"hits":        3,
-		"misses":      1,
-		"puts":        0,
-		"duration_ms": 900,
+		jsonVersion:    1,
+		jsonGets:       4,
+		jsonHits:       3,
+		jsonMisses:     1,
+		jsonPuts:       0,
+		jsonDurationMs: 900,
 	}
 	data, err := json.Marshal(payload)
 	if err != nil {
@@ -168,8 +179,9 @@ func TestDefaultSharedEngineVolPath(t *testing.T) {
 	if got := defaultSharedEngineVolPath(nil); got != "/tmp/engine" {
 		t.Fatalf("defaultSharedEngineVolPath(nil) = %q, want /tmp/engine", got)
 	}
-	envs := map[string]string{"HARNESS_WORKDIR": "/ws"}
-	want := filepath.Join("/ws", "tmp", "engine")
+	workdir := t.TempDir()
+	envs := map[string]string{"HARNESS_WORKDIR": workdir}
+	want := filepath.Join(workdir, "tmp", "engine")
 	if got := defaultSharedEngineVolPath(envs); got != want {
 		t.Fatalf("defaultSharedEngineVolPath(envs) = %q, want %q", got, want)
 	}
@@ -181,7 +193,7 @@ func TestDefaultSharedEngineVolPath(t *testing.T) {
 func TestParseSavings_SharedEngineVolFindsReport(t *testing.T) {
 	t.Setenv("HARNESS_TMP_PATH", "")
 	t.Setenv("HARNESS_EXECUTION_ID", "")
-	t.Setenv("HARNESS_GO_CACHE_REPORT_PATH", "")
+	t.Setenv(envGoReportPath, "")
 
 	engine := t.TempDir()
 	orig := sharedEngineVolPath
@@ -190,12 +202,12 @@ func TestParseSavings_SharedEngineVolFindsReport(t *testing.T) {
 
 	reportPath := filepath.Join(engine, "go-cache-report.json")
 	payload := map[string]any{
-		"version":     1,
-		"gets":        5,
-		"hits":        4,
-		"misses":      1,
-		"puts":        0,
-		"duration_ms": 700,
+		jsonVersion:    1,
+		jsonGets:       5,
+		jsonHits:       4,
+		jsonMisses:     1,
+		jsonPuts:       0,
+		jsonDurationMs: 700,
 	}
 	data, err := json.Marshal(payload)
 	if err != nil {
@@ -229,7 +241,7 @@ func TestParseSavings_FullRunWhenNoHits(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(reportPath), 0755); err != nil {
 		t.Fatal(err)
 	}
-	payload := map[string]any{"version": 1, "gets": 3, "hits": 0, "misses": 3, "puts": 2, "duration_ms": 100}
+	payload := map[string]any{jsonVersion: 1, jsonGets: 3, jsonHits: 0, jsonMisses: 3, jsonPuts: 2, jsonDurationMs: 100}
 	data, err := json.Marshal(payload)
 	if err != nil {
 		t.Fatal(err)
@@ -270,7 +282,7 @@ func TestParseSavings_ExplicitReportPathAndWorkdir(t *testing.T) {
 	t.Cleanup(func() { sharedEngineVolPath = orig })
 
 	explicit := filepath.Join(t.TempDir(), "explicit.json")
-	payload := map[string]any{"version": 0, "gets": 1, "hits": 1, "duration_ms": 10}
+	payload := map[string]any{jsonVersion: 0, jsonGets: 1, jsonHits: 1, jsonDurationMs: 10}
 	data, err := json.Marshal(payload)
 	if err != nil {
 		t.Fatal(err)
@@ -278,7 +290,7 @@ func TestParseSavings_ExplicitReportPathAndWorkdir(t *testing.T) {
 	if err := os.WriteFile(explicit, data, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	envs := map[string]string{"HARNESS_GO_CACHE_REPORT_PATH": explicit}
+	envs := map[string]string{envGoReportPath: explicit}
 	state, reports, _, err := ParseSavings(t.TempDir(), logrus.New(), envs)
 	if err != nil {
 		t.Fatalf("ParseSavings error: %v", err)
@@ -351,7 +363,7 @@ func TestFindReportFiles_DedupesPaths(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Same path via explicit env and as workspace/.harness would differ; feed explicit twice via env+same file.
-	envs := map[string]string{"HARNESS_GO_CACHE_REPORT_PATH": reportPath}
+	envs := map[string]string{envGoReportPath: reportPath}
 	files := findReportFiles(dir, envs)
 	if len(files) != 1 {
 		t.Fatalf("expected deduped single candidate, got %v", files)
@@ -379,7 +391,7 @@ func TestParseSavings_RemoveFailureIsNonFatal(t *testing.T) {
 	}
 
 	state, reports, _, err := ParseSavings(t.TempDir(), logrus.New(), map[string]string{
-		"HARNESS_GO_CACHE_REPORT_PATH": reportPath,
+		envGoReportPath: reportPath,
 	})
 	if err != nil {
 		t.Fatalf("ParseSavings error: %v", err)
@@ -398,7 +410,7 @@ func TestFindReportFiles_EmptyExplicitSkipped(t *testing.T) {
 	sharedEngineVolPath = func(map[string]string) string { return "" }
 	t.Cleanup(func() { sharedEngineVolPath = orig })
 
-	files := findReportFiles(t.TempDir(), map[string]string{"HARNESS_GO_CACHE_REPORT_PATH": ""})
+	files := findReportFiles(t.TempDir(), map[string]string{envGoReportPath: ""})
 	if len(files) != 0 {
 		t.Fatalf("expected no candidates, got %v", files)
 	}
