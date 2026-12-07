@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"sync"
 	"time"
 
@@ -36,8 +37,6 @@ var (
 	statsInterval          = 30 * time.Second
 	harnessEnableDebugLogs = "HARNESS_ENABLE_DEBUG_LOGS"
 )
-
-const envValueTrue = "true"
 
 type privateConnectivitySetupIdentity struct {
 	clientID string
@@ -161,7 +160,7 @@ func HandleSetup(engine *engine.Engine) http.HandlerFunc { //nolint:gocyclo,funl
 		}
 
 		logProcess := false
-		if val, ok := s.Envs[harnessEnableDebugLogs]; ok && val == envValueTrue {
+		if val, ok := s.Envs[harnessEnableDebugLogs]; ok && val == "true" {
 			logProcess = true
 		}
 		collector := osstats.New(context.Background(), statsInterval, logProcess)
@@ -169,7 +168,7 @@ func HandleSetup(engine *engine.Engine) http.HandlerFunc { //nolint:gocyclo,funl
 		setProxyEnvs(s.Envs)
 		setHarnessEnvs(s.Envs)
 
-		if val, ok := s.Envs[dualLoggingEnvVar]; ok && val == envValueTrue {
+		if val, ok := s.Envs[dualLoggingEnvVar]; ok && val == "true" {
 			s.LogConfig.DualLoggingEnabled = true
 		}
 		setLogScopeFromTI(&s.LogConfig, &s.TIConfig)
@@ -207,7 +206,7 @@ func HandleSetup(engine *engine.Engine) http.HandlerFunc { //nolint:gocyclo,funl
 		}
 		s.Volumes = append(s.Volumes, getSharedVolume())
 
-		if val, ok := s.Envs["DRONE_PERSIST_CREDS"]; ok && val == envValueTrue {
+		if val, ok := s.Envs["DRONE_PERSIST_CREDS"]; ok && val == "true" {
 			netrcFile, err := GetNetrcFile(s.Envs)
 			if err != nil {
 				fmt.Printf("Skipping netrc file creation: %v\n", err)
@@ -487,7 +486,7 @@ const (
 // ARM64 macOS (Apple Silicon) runners, where drift has been observed to break short-lived
 // JWTs (e.g. GCS/OIDC auth) when background network time sync lags behind.
 func syncSystemClock(envs map[string]string) {
-	if val, ok := envs[clockSyncDisableEnvVar]; ok && val == envValueTrue {
+	if disabled, err := strconv.ParseBool(envs[clockSyncDisableEnvVar]); err == nil && disabled {
 		logrus.Infoln("setup: clock sync disabled via " + clockSyncDisableEnvVar)
 		return
 	}

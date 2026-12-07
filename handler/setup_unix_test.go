@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -30,6 +31,27 @@ func writeFakeBinary(t *testing.T, dir, name, body string) string {
 }
 
 // ---- darwin clock sync --------------------------------------------------------
+
+func TestDarwinClockSyncCommand_CancelKillsTheWholeProcessGroup(t *testing.T) {
+	dir := t.TempDir()
+	// Forks a grandchild (via `sh -c`) that outlives a plain SIGTERM/kill of the direct child,
+	// so this only passes if Cancel reaches the whole process group rather than just cmd.Process.
+	path := writeFakeBinary(t, dir, "sleeper", "sh -c 'sleep 30' & wait")
+
+	cmd := darwinClockSyncCommand(context.Background(), 0, path)
+	require.NoError(t, cmd.Start())
+
+	require.NoError(t, cmd.Cancel())
+
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	select {
+	case err := <-done:
+		require.Error(t, err, "the process group should have been killed, not exited cleanly")
+	case <-time.After(5 * time.Second):
+		t.Fatal("process was not killed within the timeout")
+	}
+}
 
 func TestSyncSystemClockDarwin_LogsSuccessWhenSntpStepsTheClock(t *testing.T) {
 	dir := t.TempDir()

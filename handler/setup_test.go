@@ -161,6 +161,12 @@ func TestDarwinClockSyncCommand_RunsDirectlyAsRoot(t *testing.T) {
 	require.NotNil(t, cmd.Cancel, "cancellation must reach a sudo-forked grandchild, not just the direct child")
 }
 
+func TestDarwinClockSyncCommand_CancelIsNoOpBeforeStart(t *testing.T) {
+	cmd := darwinClockSyncCommand(context.Background(), 0, "/usr/bin/sntp", "-sS", "time.apple.com")
+
+	require.NoError(t, cmd.Cancel(), "canceling a command that was never started has no process group to kill")
+}
+
 func TestDarwinClockSyncCommand_WrapsInNonInteractiveSudoWhenNotRoot(t *testing.T) {
 	cmd := darwinClockSyncCommand(context.Background(), 501, "/usr/bin/sntp", "-sS", "time.apple.com")
 
@@ -207,7 +213,7 @@ func TestSyncSystemClock_SkipsEntirelyWhenDisabledViaEnvVar(t *testing.T) {
 	withMissingSntpBinary(t)
 
 	output := captureLogrusOutput(t, func() {
-		syncSystemClock(map[string]string{clockSyncDisableEnvVar: envValueTrue})
+		syncSystemClock(map[string]string{clockSyncDisableEnvVar: "1"})
 	})
 
 	require.Contains(t, output, "clock sync disabled")
