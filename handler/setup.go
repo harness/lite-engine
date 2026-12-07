@@ -231,15 +231,7 @@ func HandleSetup(engine *engine.Engine) http.HandlerFunc { //nolint:gocyclo,funl
 			MtlsConfig:        s.MtlsConfig,
 			SanitizeConfig:    s.LogConfig.SanitizeConfig,
 		}
-		if s.EgressPolicy != nil && s.EgressPolicy.ProxyURL != "" {
-			cfg.EgressProxy = &spec.EgressProxyConfig{
-				ProxyURL:       s.EgressPolicy.ProxyURL,
-				NoProxy:        s.EgressPolicy.NoProxy,
-				Username:       s.EgressPolicy.Username,
-				Password:       s.EgressPolicy.Password,
-				SidecarEnabled: s.EgressPolicy.SidecarEnabled,
-			}
-		}
+		cfg.EgressProxy = egressProxyConfig(s.EgressPolicy)
 		collector.Start()
 
 		if err := engine.Setup(r.Context(), cfg); err != nil {
@@ -296,6 +288,21 @@ func getDockerSockVolume() *spec.Volume {
 			Path: path,
 			ID:   "docker",
 		},
+	}
+}
+
+// egressProxyConfig carries the stage's fleet proxy into the pipeline config.
+// A stage without a proxy URL has none.
+func egressProxyConfig(policy *api.EgressPolicy) *spec.EgressProxyConfig {
+	if policy == nil || policy.ProxyURL == "" {
+		return nil
+	}
+	return &spec.EgressProxyConfig{
+		ProxyURL:       policy.ProxyURL,
+		NoProxy:        policy.NoProxy,
+		Username:       policy.Username,
+		Password:       policy.Password,
+		SidecarEnabled: policy.SidecarEnabled,
 	}
 }
 

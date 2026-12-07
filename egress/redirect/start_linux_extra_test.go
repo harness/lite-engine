@@ -80,6 +80,29 @@ func TestDialControlMarksTheSocketWhileTheRedirectIsOn(t *testing.T) {
 	}
 }
 
+// failingRawConn is a socket whose control call fails, as a closed one does.
+type failingRawConn struct{}
+
+func (failingRawConn) Control(func(uintptr)) error    { return errTest }
+func (failingRawConn) Read(func(uintptr) bool) error  { return nil }
+func (failingRawConn) Write(func(uintptr) bool) error { return nil }
+
+func TestDialControlReportsASocketThatCannotBeControlled(t *testing.T) {
+	enable(t)
+	if err := DialControl("tcp", "127.0.0.1:1", failingRawConn{}); !errors.Is(err, errTest) {
+		t.Fatalf("DialControl error = %v, want the control failure", err)
+	}
+}
+
+// A sidecar that is alive but never takes the port fails after the ready
+// timeout, instead of waiting forever.
+func TestWaitListeningGivesUpWhenThePortNeverOpens(t *testing.T) {
+	pid := standIn(t)
+	if err := waitListening(context.Background(), pid); err == nil {
+		t.Fatal("waitListening returned success for a process that never listens")
+	}
+}
+
 func TestDialControlDoesNothingWhileTheRedirectIsOff(t *testing.T) {
 	t.Setenv(envEnabled, "")
 	if err := DialControl("tcp", "127.0.0.1:1", nil); err != nil {

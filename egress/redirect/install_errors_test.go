@@ -93,6 +93,19 @@ func TestInstallFailsWhenARuleCannotBeInstalled(t *testing.T) {
 	}
 }
 
+func TestInstallReportsAFailedTeardownAfterAFailedInstall(t *testing.T) {
+	enable(t)
+	r := newRecorder()
+	r.inst.ready = func(context.Context, int) error { return errTest }
+	r.inst.run = func(context.Context, ...string) error { return errTest }
+	if err := r.inst.install(context.Background(), testProxy); !errors.Is(err, errTest) {
+		t.Fatalf("install error = %v, want the readiness failure", err)
+	}
+	if Active() {
+		t.Fatal("redirect reported active after a failed install")
+	}
+}
+
 func TestInstallFailsWhenIPv6CannotBeRead(t *testing.T) {
 	enable(t)
 	r := newRecorder()
@@ -263,6 +276,13 @@ func TestResolveIPv4AcceptsLiteralsAndRejectsIPv6(t *testing.T) {
 	}
 	if _, err := resolveIPv4("2001:db8::1"); err == nil {
 		t.Fatal("resolveIPv4 accepted an IPv6 literal")
+	}
+}
+
+// A name that resolves only to IPv6 has no address iptables can match.
+func TestResolveIPv4RejectsAHostWithOnlyIPv6(t *testing.T) {
+	if _, err := resolveIPv4("ip6-localhost"); err == nil {
+		t.Fatal("resolveIPv4 returned an address for a host with only IPv6")
 	}
 }
 
