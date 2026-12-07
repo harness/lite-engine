@@ -6,7 +6,8 @@
 // Package sidecar is the production egress sidecar for hosted Linux build VMs
 // (CI-26162). iptables redirects TCP 80, TCP 443, and connections to the fleet
 // proxy into this process, which turns them into credentialed requests for the
-// fleet proxy.
+// fleet proxy. A connection to a container on a local Docker bridge is caught
+// by the same redirect and is connected directly instead.
 //
 // It is a subcommand of the lite-engine binary. CI-26163 hands over the
 // credential on a pipe, installs the redirect, and starts

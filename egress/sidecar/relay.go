@@ -28,6 +28,10 @@ type session struct {
 // the client dialed before iptables redirected it.
 func (s *Server) handle(client net.Conn, dstIP string, dstPort int) {
 	c := &session{Server: s, id: s.connID.Add(1)}
+	if s.onLocalBridge(dstIP) {
+		c.relayDirect(client, dstIP, dstPort)
+		return
+	}
 	c.relay(client, dstIP, dstPort)
 }
 
