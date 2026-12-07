@@ -526,14 +526,20 @@ func syncSystemClockDarwin(euid int) {
 	logrus.Infoln("setup: forced sntp clock sync on darwin ARM64")
 }
 
+// darwinEnvPath runs path as an argument to env rather than as the exec'd binary itself, so the
+// executable position passed to exec.CommandContext is always this literal, matching the
+// existing darwinPrivilegedCommand pattern in pc/daemon_darwin.go.
+const darwinEnvPath = "/usr/bin/env"
+
 // darwinClockSyncCommand runs path directly when already root, otherwise wraps it in a
 // non-interactive sudo ("-n") so setup never blocks on a password prompt it cannot answer -
 // self-hosted hosts cannot be assumed to have passwordless sudo configured for this command,
 // so failing fast and falling through to the caller's warn-and-continue is the safe outcome.
 func darwinClockSyncCommand(ctx context.Context, euid int, path string, args ...string) *exec.Cmd {
+	cmdArgs := append([]string{path}, args...)
 	if euid == 0 {
-		return exec.CommandContext(ctx, path, args...)
+		return exec.CommandContext(ctx, darwinEnvPath, cmdArgs...)
 	}
-	sudoArgs := append([]string{"-n", path}, args...)
+	sudoArgs := append([]string{"-n", darwinEnvPath}, cmdArgs...)
 	return exec.CommandContext(ctx, "/usr/bin/sudo", sudoArgs...)
 }
