@@ -1,0 +1,128 @@
+// Copyright 2026 Harness Inc. All rights reserved.
+// Use of this source code is governed by the PolyForm Free Trial 1.0.0 license
+// that can be found in the licenses directory at the root of this repository, also available at
+// https://polyformproject.org/wp-content/uploads/2020/05/PolyForm-Free-Trial-1.0.0.txt.
+
+//go:build linux
+
+//nolint:goconst,gosec,noctx // test fixtures repeat literals and use raw sockets on purpose
+package redirect
+
+import (
+	"context"
+	"errors"
+	"net"
+	"os/exec"
+	"syscall"
+	"testing"
+
+	"golang.org/x/sys/unix"
+
+	"github.com/harness/lite-engine/egress/sidecar"
+)
+
+// standIn starts a process whose command line carries the sidecar name, so the
+// identity check accepts it. The shell keeps running after sleep, so the
+// command line stays as set and is not replaced by exec.
+func standIn(t *testing.T) int {
+	t.Helper()
+	cmd := exec.Command("sh", "-c", "sleep 30; :", sidecar.ProcessName)
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	return cmd.Process.Pid
+}
+
+func TestSyscallCredentialRejectsOutOfRangeIDs(t *testing.T) {
+	if _, err := syscallCredential(-1, 20); err == nil {
+		t.Fatal("a negative uid was accepted")
+	}
+	if _, err := syscallCredential(10, -1); err == nil {
+		t.Fatal("a negative gid was accepted")
+	}
+	cred, err := syscallCredential(10, 20)
+	if err != nil || cred.Uid != 10 || cred.Gid != 20 {
+		t.Fatalf("credential = %+v, %v", cred, err)
+	}
+}
+
+func TestDialControlMarksTheSocketWhileTheRedirectIsOn(t *testing.T) {
+	enable(t)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	conn, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	raw, err := conn.(*net.TCPConn).SyscallConn()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := DialControl("tcp", conn.RemoteAddr().String(), raw); err != nil {
+		if errors.Is(err, syscall.EPERM) {
+			t.Skip("SO_MARK needs CAP_NET_ADMIN on this host")
+		}
+		t.Fatal(err)
+	}
+	var mark int
+	if err := raw.Control(func(fd uintptr) {
+		mark, err = unix.GetsockoptInt(int(fd), unix.SOL_SOCKET, unix.SO_MARK)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if mark != socketMark {
+		t.Fatalf("socket mark = %#x, want %#x", mark, socketMark)
+	}
+}
+
+func TestDialControlDoesNothingWhileTheRedirectIsOff(t *testing.T) {
+	t.Setenv(envEnabled, "")
+	if err := DialControl("tcp", "127.0.0.1:1", nil); err != nil {
+		t.Fatalf("DialControl while off = %v", err)
+	}
+}
+
+func TestIsSidecarProcessRecognizesOnlyTheSidecarCommand(t *testing.T) {
+	if !isSidecarProcess(standIn(t)) {
+		t.Fatal("a process started with the sidecar command was not recognized")
+	}
+	if isSidecarProcess(0) {
+		t.Fatal("pid 0 passed the sidecar check")
+	}
+}
+
+func TestProcessGoneReportsAMissingProcess(t *testing.T) {
+	if !processGone(999999999) {
+		t.Fatal("a pid that does not exist is reported as running")
+	}
+	if processGone(standIn(t)) {
+		t.Fatal("a running stand-in is reported as gone")
+	}
+}
+
+func TestWaitListeningStopsWhenTheContextIsCancelled(t *testing.T) {
+	pid := standIn(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := waitListening(ctx, pid); !errors.Is(err, context.Canceled) {
+		t.Fatalf("waitListening error = %v, want context canceled", err)
+	}
+}
+
+func TestSidecarListeningIsFalseForAStandInWithoutThePort(t *testing.T) {
+	if sidecarListening(standIn(t)) {
+		t.Fatal("a stand-in with no listener counts as listening")
+	}
+}
+
+func TestDefaultInterfaceReadsTheRouteTable(t *testing.T) {
+	iface, err := defaultInterface()
+	if err == nil && iface == "" {
+		t.Fatal("a default route with no interface name")
+	}
+}

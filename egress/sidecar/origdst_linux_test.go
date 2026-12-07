@@ -5,6 +5,7 @@
 
 //go:build linux
 
+//nolint:noctx // test sockets and processes are local and the test owns their lifetime
 package sidecar
 
 import (
