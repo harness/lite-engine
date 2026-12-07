@@ -144,8 +144,8 @@ func HandleSetup(engine *engine.Engine) http.HandlerFunc { //nolint:gocyclo,funl
 				return
 			}
 			pc.ClearProxyEnvironment()
-			// Repair post-hibernate clock drift before Tailscale performs TLS/WIF requests.
-			if runtime.GOOS == "linux" && runtime.GOARCH == "arm64" {
+			// Repair clock drift before Tailscale performs TLS/WIF requests.
+			if runtime.GOARCH == "arm64" && (runtime.GOOS == "linux" || runtime.GOOS == "darwin") {
 				syncSystemClock()
 			}
 			if joinErr := pc.JoinAndConfigure(r.Context(), &pcCfg); joinErr != nil {
@@ -456,26 +456,84 @@ func initializeDualLogHook(setupReq *api.SetupRequest) {
 	}).Infoln("api: initialized dual log hook for lite-engine internal logs")
 }
 
-// syncSystemClock forces chrony to step the system clock if there is significant drift.
-// This fixes clock skew on ARM64 VMs after GCP hibernate resume, where the arch_sys_counter
-// clock source doesn't auto-adjust (unlike x86's kvm-clock). Without this, chrony may
-// mark the NTP source as too variable and refuse to step, leaving the clock minutes behind.
+// clockSyncCommandTimeout bounds every individual clock-sync command. This code also runs
+// unmodified on self-hosted customer infrastructure, where the machine is often long-lived
+// and shared rather than a disposable Cloud VM, and where outbound NTP (UDP/123) or the
+// local time daemon may be firewalled, paused, or simply slow. Without a bound, a stuck
+// command here would hang every stage setup on that host indefinitely; best-effort clock
+// repair must never become a reliability hazard.
+const clockSyncCommandTimeout = 10 * time.Second
+
+// syncSystemClock forces an immediate step of the system clock if there is significant
+// drift. This fixes clock skew on ARM64 Linux VMs after GCP hibernate resume, where the
+// arch_sys_counter clock source doesn't auto-adjust (unlike x86's kvm-clock), and on
+// ARM64 macOS (Apple Silicon) runners, where drift has been observed to break short-lived
+// JWTs (e.g. GCS/OIDC auth) when background network time sync lags behind.
 func syncSystemClock() {
+	switch runtime.GOOS {
+	case "linux":
+		syncSystemClockLinux()
+	case "darwin":
+		syncSystemClockDarwin(os.Geteuid())
+	}
+}
+
+// syncSystemClockLinux forces chrony to step the clock. Without this, chrony may mark the
+// NTP source as "too variable" and refuse to step after a hibernate resume, leaving the
+// clock minutes behind.
+func syncSystemClockLinux() {
 	if _, err := exec.LookPath("chronyc"); err != nil {
 		return
 	}
 
+	ctx, cancel := context.WithTimeout(context.Background(), clockSyncCommandTimeout)
+	defer cancel()
+
 	// Restart chrony to reset source state (clears the "too variable" flag from post-resume measurements)
-	if out, err := exec.CommandContext(context.Background(), "systemctl", "restart", "chrony").CombinedOutput(); err != nil {
+	if out, err := exec.CommandContext(ctx, "systemctl", "restart", "chrony").CombinedOutput(); err != nil {
 		logrus.WithError(err).WithField("output", string(out)).Warnln("setup: failed to restart chrony")
 		return
 	}
 
 	// Force an immediate clock step
-	if out, err := exec.CommandContext(context.Background(), "chronyc", "-a", "makestep").CombinedOutput(); err != nil {
+	if out, err := exec.CommandContext(ctx, "chronyc", "-a", "makestep").CombinedOutput(); err != nil {
 		logrus.WithError(err).WithField("output", string(out)).Warnln("setup: failed to force chrony clock step")
 		return
 	}
 
 	logrus.Infoln("setup: forced chrony clock sync on ARM64")
+}
+
+// syncSystemClockDarwin forces sntp to step the clock against Apple's time service. sntp is
+// built into macOS, but setting the system clock needs root; euid is passed in so tests can
+// exercise the sudo-wrapping decision without being root themselves. The sntp-level "-t"
+// wait bound and the exec-level context timeout are defense in depth: either DNS resolution
+// or the NTP round trip itself can be what hangs on a locked-down self-hosted network.
+func syncSystemClockDarwin(euid int) {
+	if _, err := exec.LookPath("sntp"); err != nil {
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), clockSyncCommandTimeout)
+	defer cancel()
+
+	cmd := darwinClockSyncCommand(ctx, euid, "/usr/bin/sntp", "-t", "5", "-sS", "time.apple.com")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		logrus.WithError(err).WithField("output", string(out)).Warnln("setup: failed to force sntp clock step")
+		return
+	}
+
+	logrus.Infoln("setup: forced sntp clock sync on darwin ARM64")
+}
+
+// darwinClockSyncCommand runs path directly when already root, otherwise wraps it in a
+// non-interactive sudo ("-n") so setup never blocks on a password prompt it cannot answer -
+// self-hosted hosts cannot be assumed to have passwordless sudo configured for this command,
+// so failing fast and falling through to the caller's warn-and-continue is the safe outcome.
+func darwinClockSyncCommand(ctx context.Context, euid int, path string, args ...string) *exec.Cmd {
+	if euid == 0 {
+		return exec.CommandContext(ctx, path, args...)
+	}
+	sudoArgs := append([]string{"-n", path}, args...)
+	return exec.CommandContext(ctx, "/usr/bin/sudo", sudoArgs...)
 }

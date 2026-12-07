@@ -5,6 +5,7 @@
 package handler
 
 import (
+	"context"
 	"os"
 	"testing"
 
@@ -126,4 +127,41 @@ func TestPrivateConnectivitySetupGuardResetsAfterCleanup(t *testing.T) {
 
 	_, err = guard.isCompletedReplay(cfg, true)
 	require.ErrorContains(t, err, "without a completed setup")
+}
+
+// ---- darwin clock sync ------------------------------------------------------
+
+func TestDarwinClockSyncCommand_RunsDirectlyAsRoot(t *testing.T) {
+	cmd := darwinClockSyncCommand(context.Background(), 0, "/usr/bin/sntp", "-sS", "time.apple.com")
+
+	require.Equal(t, []string{"/usr/bin/sntp", "-sS", "time.apple.com"}, cmd.Args)
+}
+
+func TestDarwinClockSyncCommand_WrapsInNonInteractiveSudoWhenNotRoot(t *testing.T) {
+	cmd := darwinClockSyncCommand(context.Background(), 501, "/usr/bin/sntp", "-sS", "time.apple.com")
+
+	require.Equal(t, []string{"/usr/bin/sudo", "-n", "/usr/bin/sntp", "-sS", "time.apple.com"}, cmd.Args,
+		"-n prevents sudo from blocking setup on a password prompt it cannot answer")
+}
+
+func TestSyncSystemClockDarwin_NoOpsWhenSntpIsMissing(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+
+	require.NotPanics(t, func() { syncSystemClockDarwin(0) })
+}
+
+// ---- linux clock sync --------------------------------------------------------
+
+func TestSyncSystemClockLinux_NoOpsWhenChronycIsMissing(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+
+	require.NotPanics(t, func() { syncSystemClockLinux() })
+}
+
+// ---- dispatch -----------------------------------------------------------------
+
+func TestSyncSystemClock_NoOpsOnUnrecognizedOrMissingToolingWithoutPanicking(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+
+	require.NotPanics(t, func() { syncSystemClock() })
 }

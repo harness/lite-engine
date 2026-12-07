@@ -153,8 +153,10 @@ func TestStartTelemetryAfterClockRepair_SkipsTheRepairWhenNotNeeded(t *testing.T
 
 func TestNeedsClockRepair(t *testing.T) {
 	assert.True(t, needsClockRepair(false, "linux", "arm64"))
+	assert.True(t, needsClockRepair(false, "darwin", "arm64"))
 	assert.False(t, needsClockRepair(true, "linux", "arm64"), "private connectivity repairs the clock earlier, before it joins")
+	assert.False(t, needsClockRepair(true, "darwin", "arm64"), "private connectivity repairs the clock earlier, before it joins")
 	assert.False(t, needsClockRepair(false, "linux", "amd64"))
-	assert.False(t, needsClockRepair(false, "darwin", "arm64"))
+	assert.False(t, needsClockRepair(false, "darwin", "amd64"))
 	assert.False(t, needsClockRepair(false, "windows", "arm64"))
 }
