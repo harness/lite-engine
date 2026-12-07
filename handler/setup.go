@@ -510,14 +510,15 @@ func syncSystemClockLinux() {
 // wait bound and the exec-level context timeout are defense in depth: either DNS resolution
 // or the NTP round trip itself can be what hangs on a locked-down self-hosted network.
 func syncSystemClockDarwin(euid int) {
-	if _, err := exec.LookPath("sntp"); err != nil {
+	sntpPath, err := exec.LookPath("sntp")
+	if err != nil {
 		return
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), clockSyncCommandTimeout)
 	defer cancel()
 
-	cmd := darwinClockSyncCommand(ctx, euid, "/usr/bin/sntp", "-t", "5", "-sS", "time.apple.com")
+	cmd := darwinClockSyncCommand(ctx, euid, sntpPath, "-t", "5", "-sS", "time.apple.com")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		logrus.WithError(err).WithField("output", string(out)).Warnln("setup: failed to force sntp clock step")
 		return

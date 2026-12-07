@@ -5,14 +5,40 @@
 package handler
 
 import (
+	"bytes"
 	"context"
 	"os"
+	"path/filepath"
 	"testing"
+
+	"github.com/sirupsen/logrus"
+	"github.com/stretchr/testify/require"
 
 	"github.com/harness/lite-engine/api"
 	"github.com/harness/lite-engine/pc"
-	"github.com/stretchr/testify/require"
 )
+
+// writeFakeBinary drops an executable shell script named name into dir, standing in for a
+// real tool (chronyc, systemctl, sntp) so tests can exercise the real exec.CommandContext
+// success/failure branches without depending on what's actually installed on the test host.
+func writeFakeBinary(t *testing.T, dir, name, body string) {
+	t.Helper()
+	script := "#!/bin/sh\n" + body + "\n"
+	require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(script), 0o755)) //nolint:gosec
+}
+
+// captureLogrusOutput runs fn with the standard logrus logger redirected to a buffer, so
+// tests can assert on the warn/info messages the clock-sync code logs instead of only on
+// whether it panics.
+func captureLogrusOutput(t *testing.T, fn func()) string {
+	t.Helper()
+	var buf bytes.Buffer
+	orig := logrus.StandardLogger().Out
+	logrus.SetOutput(&buf)
+	t.Cleanup(func() { logrus.SetOutput(orig) })
+	fn()
+	return buf.String()
+}
 
 func TestSetHarnessEnvs_IncludesTmpPathForGoSavings(t *testing.T) {
 	keys := []string{
@@ -151,12 +177,67 @@ func TestSyncSystemClockDarwin_NoOpsWhenSntpIsMissing(t *testing.T) {
 	require.NotPanics(t, func() { syncSystemClockDarwin(0) })
 }
 
+func TestSyncSystemClockDarwin_LogsSuccessWhenSntpStepsTheClock(t *testing.T) {
+	dir := t.TempDir()
+	writeFakeBinary(t, dir, "sntp", "exit 0")
+	t.Setenv("PATH", dir)
+
+	output := captureLogrusOutput(t, func() { syncSystemClockDarwin(0) })
+
+	require.Contains(t, output, "forced sntp clock sync on darwin ARM64")
+}
+
+func TestSyncSystemClockDarwin_WarnsWhenSntpFails(t *testing.T) {
+	dir := t.TempDir()
+	writeFakeBinary(t, dir, "sntp", "echo 'no route to host' >&2; exit 1")
+	t.Setenv("PATH", dir)
+
+	output := captureLogrusOutput(t, func() { syncSystemClockDarwin(0) })
+
+	require.Contains(t, output, "failed to force sntp clock step")
+}
+
 // ---- linux clock sync --------------------------------------------------------
 
 func TestSyncSystemClockLinux_NoOpsWhenChronycIsMissing(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 
 	require.NotPanics(t, func() { syncSystemClockLinux() })
+}
+
+func TestSyncSystemClockLinux_LogsSuccessWhenChronyRestartsAndSteps(t *testing.T) {
+	dir := t.TempDir()
+	writeFakeBinary(t, dir, "systemctl", "exit 0")
+	writeFakeBinary(t, dir, "chronyc", "exit 0")
+	t.Setenv("PATH", dir)
+
+	output := captureLogrusOutput(t, func() { syncSystemClockLinux() })
+
+	require.Contains(t, output, "forced chrony clock sync on ARM64")
+}
+
+func TestSyncSystemClockLinux_ReturnsEarlyWhenChronyRestartFails(t *testing.T) {
+	dir := t.TempDir()
+	writeFakeBinary(t, dir, "systemctl", "echo 'unit not found' >&2; exit 1")
+	writeFakeBinary(t, dir, "chronyc", "touch "+filepath.Join(dir, "chronyc.invoked")+"; exit 0")
+	t.Setenv("PATH", dir)
+
+	output := captureLogrusOutput(t, func() { syncSystemClockLinux() })
+
+	require.Contains(t, output, "failed to restart chrony")
+	require.NoFileExists(t, filepath.Join(dir, "chronyc.invoked"),
+		"makestep must not run once the chrony restart has already failed")
+}
+
+func TestSyncSystemClockLinux_WarnsWhenMakestepFails(t *testing.T) {
+	dir := t.TempDir()
+	writeFakeBinary(t, dir, "systemctl", "exit 0")
+	writeFakeBinary(t, dir, "chronyc", "echo 'source too variable' >&2; exit 1")
+	t.Setenv("PATH", dir)
+
+	output := captureLogrusOutput(t, func() { syncSystemClockLinux() })
+
+	require.Contains(t, output, "failed to force chrony clock step")
 }
 
 // ---- dispatch -----------------------------------------------------------------
