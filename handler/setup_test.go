@@ -18,15 +18,6 @@ import (
 	"github.com/harness/lite-engine/pc"
 )
 
-// writeFakeBinary drops an executable shell script named name into dir, standing in for a
-// real tool (chronyc, systemctl, sntp) so tests can exercise the real exec.CommandContext
-// success/failure branches without depending on what's actually installed on the test host.
-func writeFakeBinary(t *testing.T, dir, name, body string) {
-	t.Helper()
-	script := "#!/bin/sh\n" + body + "\n"
-	require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(script), 0o755)) //nolint:gosec
-}
-
 // captureLogrusOutput runs fn with the standard logrus logger redirected to a buffer, so
 // tests can assert on the warn/info messages the clock-sync code logs instead of only on
 // whether it panics.
@@ -156,12 +147,18 @@ func TestPrivateConnectivitySetupGuardResetsAfterCleanup(t *testing.T) {
 }
 
 // ---- darwin clock sync ------------------------------------------------------
+//
+// The exec-based success/failure-path tests for syncSystemClockDarwin/syncSystemClockLinux live
+// in setup_unix_test.go: they depend on launching extensionless shell-script stand-ins, which
+// Windows's os/exec cannot do.
 
 func TestDarwinClockSyncCommand_RunsDirectlyAsRoot(t *testing.T) {
 	cmd := darwinClockSyncCommand(context.Background(), 0, "/usr/bin/sntp", "-sS", "time.apple.com")
 
 	require.Equal(t, []string{"/usr/bin/env", "/usr/bin/sntp", "-sS", "time.apple.com"}, cmd.Args,
 		"the exec'd binary is always the literal /usr/bin/env, with the dynamic path passed only as its argument")
+	require.Equal(t, clockSyncWaitDelay, cmd.WaitDelay)
+	require.NotNil(t, cmd.Cancel, "cancellation must reach a sudo-forked grandchild, not just the direct child")
 }
 
 func TestDarwinClockSyncCommand_WrapsInNonInteractiveSudoWhenNotRoot(t *testing.T) {
@@ -169,32 +166,20 @@ func TestDarwinClockSyncCommand_WrapsInNonInteractiveSudoWhenNotRoot(t *testing.
 
 	require.Equal(t, []string{"/usr/bin/sudo", "-n", "/usr/bin/env", "/usr/bin/sntp", "-sS", "time.apple.com"}, cmd.Args,
 		"-n prevents sudo from blocking setup on a password prompt it cannot answer")
+	require.Equal(t, clockSyncWaitDelay, cmd.WaitDelay)
+}
+
+func withMissingSntpBinary(t *testing.T) {
+	t.Helper()
+	orig := sntpBinary
+	sntpBinary = filepath.Join(t.TempDir(), "missing-sntp")
+	t.Cleanup(func() { sntpBinary = orig })
 }
 
 func TestSyncSystemClockDarwin_NoOpsWhenSntpIsMissing(t *testing.T) {
-	t.Setenv("PATH", t.TempDir())
+	withMissingSntpBinary(t)
 
 	require.NotPanics(t, func() { syncSystemClockDarwin(0) })
-}
-
-func TestSyncSystemClockDarwin_LogsSuccessWhenSntpStepsTheClock(t *testing.T) {
-	dir := t.TempDir()
-	writeFakeBinary(t, dir, "sntp", "exit 0")
-	t.Setenv("PATH", dir)
-
-	output := captureLogrusOutput(t, func() { syncSystemClockDarwin(0) })
-
-	require.Contains(t, output, "forced sntp clock sync on darwin ARM64")
-}
-
-func TestSyncSystemClockDarwin_WarnsWhenSntpFails(t *testing.T) {
-	dir := t.TempDir()
-	writeFakeBinary(t, dir, "sntp", "echo 'no route to host' >&2; exit 1")
-	t.Setenv("PATH", dir)
-
-	output := captureLogrusOutput(t, func() { syncSystemClockDarwin(0) })
-
-	require.Contains(t, output, "failed to force sntp clock step")
 }
 
 // ---- linux clock sync --------------------------------------------------------
@@ -205,45 +190,25 @@ func TestSyncSystemClockLinux_NoOpsWhenChronycIsMissing(t *testing.T) {
 	require.NotPanics(t, func() { syncSystemClockLinux() })
 }
 
-func TestSyncSystemClockLinux_LogsSuccessWhenChronyRestartsAndSteps(t *testing.T) {
-	dir := t.TempDir()
-	writeFakeBinary(t, dir, "systemctl", "exit 0")
-	writeFakeBinary(t, dir, "chronyc", "exit 0")
-	t.Setenv("PATH", dir)
-
-	output := captureLogrusOutput(t, func() { syncSystemClockLinux() })
-
-	require.Contains(t, output, "forced chrony clock sync on ARM64")
-}
-
-func TestSyncSystemClockLinux_ReturnsEarlyWhenChronyRestartFails(t *testing.T) {
-	dir := t.TempDir()
-	writeFakeBinary(t, dir, "systemctl", "echo 'unit not found' >&2; exit 1")
-	writeFakeBinary(t, dir, "chronyc", "touch "+filepath.Join(dir, "chronyc.invoked")+"; exit 0")
-	t.Setenv("PATH", dir)
-
-	output := captureLogrusOutput(t, func() { syncSystemClockLinux() })
-
-	require.Contains(t, output, "failed to restart chrony")
-	require.NoFileExists(t, filepath.Join(dir, "chronyc.invoked"),
-		"makestep must not run once the chrony restart has already failed")
-}
-
-func TestSyncSystemClockLinux_WarnsWhenMakestepFails(t *testing.T) {
-	dir := t.TempDir()
-	writeFakeBinary(t, dir, "systemctl", "exit 0")
-	writeFakeBinary(t, dir, "chronyc", "echo 'source too variable' >&2; exit 1")
-	t.Setenv("PATH", dir)
-
-	output := captureLogrusOutput(t, func() { syncSystemClockLinux() })
-
-	require.Contains(t, output, "failed to force chrony clock step")
-}
-
 // ---- dispatch -----------------------------------------------------------------
 
 func TestSyncSystemClock_NoOpsOnUnrecognizedOrMissingToolingWithoutPanicking(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
+	withMissingSntpBinary(t)
 
-	require.NotPanics(t, func() { syncSystemClock() })
+	require.NotPanics(t, func() { syncSystemClock(nil) })
+}
+
+func TestSyncSystemClock_SkipsEntirelyWhenDisabledViaEnvVar(t *testing.T) {
+	// If the dispatcher ran at all past the opt-out check, it would need real tooling on PATH
+	// (or sntpBinary) to no-op quietly; deliberately leave both pointing at nothing so any
+	// unexpected fallthrough would panic instead of silently passing.
+	t.Setenv("PATH", t.TempDir())
+	withMissingSntpBinary(t)
+
+	output := captureLogrusOutput(t, func() {
+		syncSystemClock(map[string]string{clockSyncDisableEnvVar: envValueTrue})
+	})
+
+	require.Contains(t, output, "clock sync disabled")
 }

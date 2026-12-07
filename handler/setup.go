@@ -37,6 +37,8 @@ var (
 	harnessEnableDebugLogs = "HARNESS_ENABLE_DEBUG_LOGS"
 )
 
+const envValueTrue = "true"
+
 type privateConnectivitySetupIdentity struct {
 	clientID string
 	hostname string
@@ -146,7 +148,7 @@ func HandleSetup(engine *engine.Engine) http.HandlerFunc { //nolint:gocyclo,funl
 			pc.ClearProxyEnvironment()
 			// Repair clock drift before Tailscale performs TLS/WIF requests.
 			if runtime.GOARCH == "arm64" && (runtime.GOOS == "linux" || runtime.GOOS == "darwin") {
-				syncSystemClock()
+				syncSystemClock(s.Envs)
 			}
 			if joinErr := pc.JoinAndConfigure(r.Context(), &pcCfg); joinErr != nil {
 				logger.FromRequest(r).
@@ -159,7 +161,7 @@ func HandleSetup(engine *engine.Engine) http.HandlerFunc { //nolint:gocyclo,funl
 		}
 
 		logProcess := false
-		if val, ok := s.Envs[harnessEnableDebugLogs]; ok && val == "true" {
+		if val, ok := s.Envs[harnessEnableDebugLogs]; ok && val == envValueTrue {
 			logProcess = true
 		}
 		collector := osstats.New(context.Background(), statsInterval, logProcess)
@@ -167,14 +169,14 @@ func HandleSetup(engine *engine.Engine) http.HandlerFunc { //nolint:gocyclo,funl
 		setProxyEnvs(s.Envs)
 		setHarnessEnvs(s.Envs)
 
-		if val, ok := s.Envs[dualLoggingEnvVar]; ok && val == "true" {
+		if val, ok := s.Envs[dualLoggingEnvVar]; ok && val == envValueTrue {
 			s.LogConfig.DualLoggingEnabled = true
 		}
 		setLogScopeFromTI(&s.LogConfig, &s.TIConfig)
 
 		// Repair the (ARM64) clock, then start telemetry, ahead of the log
 		// streaming setup below so warnings from that setup are exported too.
-		startTelemetryAfterClockRepair(needsClockRepair(pcCfg.Enabled, runtime.GOOS, runtime.GOARCH), syncSystemClock,
+		startTelemetryAfterClockRepair(needsClockRepair(pcCfg.Enabled, runtime.GOOS, runtime.GOARCH), func() { syncSystemClock(s.Envs) },
 			func() { startTelemetry(telemetry.Default(), s.Telemetry, logger.FromRequest(r)) })
 
 		state := pipeline.GetState()
@@ -205,7 +207,7 @@ func HandleSetup(engine *engine.Engine) http.HandlerFunc { //nolint:gocyclo,funl
 		}
 		s.Volumes = append(s.Volumes, getSharedVolume())
 
-		if val, ok := s.Envs["DRONE_PERSIST_CREDS"]; ok && val == "true" {
+		if val, ok := s.Envs["DRONE_PERSIST_CREDS"]; ok && val == envValueTrue {
 			netrcFile, err := GetNetrcFile(s.Envs)
 			if err != nil {
 				fmt.Printf("Skipping netrc file creation: %v\n", err)
@@ -464,12 +466,31 @@ func initializeDualLogHook(setupReq *api.SetupRequest) {
 // repair must never become a reliability hazard.
 const clockSyncCommandTimeout = 10 * time.Second
 
+// clockSyncWaitDelay bounds how long CombinedOutput waits for a clock-sync command's output
+// pipes to close after the process exits or its context is canceled. sudo forks the real
+// command rather than exec'ing in place, so canceling sudo itself can orphan a grandchild that
+// keeps the pipe open and hangs Wait() well past clockSyncCommandTimeout; WaitDelay bounds that
+// wait regardless (see https://pkg.go.dev/os/exec#Cmd.WaitDelay).
+const clockSyncWaitDelay = 2 * time.Second
+
+const (
+	// clockSyncDisableEnvVar lets self-hosted operators with a healthy clock or an internal
+	// time source opt out of the per-stage network time-sync call entirely.
+	clockSyncDisableEnvVar = "HARNESS_DISABLE_CLOCK_SYNC"
+	// defaultClockSyncNTPHost is Apple's public time service, used for darwin clock sync.
+	defaultClockSyncNTPHost = "time.apple.com"
+)
+
 // syncSystemClock forces an immediate step of the system clock if there is significant
 // drift. This fixes clock skew on ARM64 Linux VMs after GCP hibernate resume, where the
 // arch_sys_counter clock source doesn't auto-adjust (unlike x86's kvm-clock), and on
 // ARM64 macOS (Apple Silicon) runners, where drift has been observed to break short-lived
 // JWTs (e.g. GCS/OIDC auth) when background network time sync lags behind.
-func syncSystemClock() {
+func syncSystemClock(envs map[string]string) {
+	if val, ok := envs[clockSyncDisableEnvVar]; ok && val == envValueTrue {
+		logrus.Infoln("setup: clock sync disabled via " + clockSyncDisableEnvVar)
+		return
+	}
 	switch runtime.GOOS {
 	case "linux":
 		syncSystemClockLinux()
@@ -504,21 +525,27 @@ func syncSystemClockLinux() {
 	logrus.Infoln("setup: forced chrony clock sync on ARM64")
 }
 
-// syncSystemClockDarwin forces sntp to step the clock against Apple's time service. sntp is
+// sntpBinary is the literal path lite-engine execs for darwin clock sync. It is a package-level
+// var, rather than inlined, purely so tests can point it at a fake binary; production always
+// execs this literal path. Never resolve it via exec.LookPath/PATH: darwinClockSyncCommand runs
+// it as root (directly, or via sudo), and a PATH-resolved path would let whatever sits earlier
+// on PATH run with root privileges instead.
+var sntpBinary = "/usr/bin/sntp"
+
+// syncSystemClockDarwin forces sntp to step the clock against defaultClockSyncNTPHost. sntp is
 // built into macOS, but setting the system clock needs root; euid is passed in so tests can
-// exercise the sudo-wrapping decision without being root themselves. The sntp-level "-t"
-// wait bound and the exec-level context timeout are defense in depth: either DNS resolution
-// or the NTP round trip itself can be what hangs on a locked-down self-hosted network.
+// exercise the sudo-wrapping decision without being root themselves. The sntp-level "-t" wait
+// bound and the exec-level context timeout are defense in depth: either DNS resolution or the
+// NTP round trip itself can be what hangs on a locked-down self-hosted network.
 func syncSystemClockDarwin(euid int) {
-	sntpPath, err := exec.LookPath("sntp")
-	if err != nil {
+	if _, err := os.Stat(sntpBinary); err != nil {
 		return
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), clockSyncCommandTimeout)
 	defer cancel()
 
-	cmd := darwinClockSyncCommand(ctx, euid, sntpPath, "-t", "5", "-sS", "time.apple.com")
+	cmd := darwinClockSyncCommand(ctx, euid, sntpBinary, "-t", "5", "-sS", defaultClockSyncNTPHost)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		logrus.WithError(err).WithField("output", string(out)).Warnln("setup: failed to force sntp clock step")
 		return
@@ -538,9 +565,24 @@ const darwinEnvPath = "/usr/bin/env"
 // so failing fast and falling through to the caller's warn-and-continue is the safe outcome.
 func darwinClockSyncCommand(ctx context.Context, euid int, path string, args ...string) *exec.Cmd {
 	cmdArgs := append([]string{path}, args...)
+	var cmd *exec.Cmd
 	if euid == 0 {
-		return exec.CommandContext(ctx, darwinEnvPath, cmdArgs...)
+		cmd = exec.CommandContext(ctx, darwinEnvPath, cmdArgs...)
+	} else {
+		sudoArgs := append([]string{"-n", darwinEnvPath}, cmdArgs...)
+		cmd = exec.CommandContext(ctx, "/usr/bin/sudo", sudoArgs...)
 	}
-	sudoArgs := append([]string{"-n", darwinEnvPath}, cmdArgs...)
-	return exec.CommandContext(ctx, "/usr/bin/sudo", sudoArgs...)
+
+	// Run in its own process group and bound the output-pipe wait, so a sudo-forked grandchild
+	// can't outlive this command's cancellation and hang CombinedOutput indefinitely.
+	cmd.WaitDelay = clockSyncWaitDelay
+	cmd.SysProcAttr = newClockSyncProcAttr()
+	cmd.Cancel = func() error {
+		if cmd.Process == nil {
+			return nil
+		}
+		return killClockSyncGroup(cmd.Process.Pid)
+	}
+
+	return cmd
 }
