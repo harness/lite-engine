@@ -2,6 +2,7 @@
 // Use of this source code is governed by the Polyform License
 // that can be found in the LICENSE file.
 
+//nolint:goconst,gosec,noctx // test fixtures repeat literals and use raw sockets on purpose
 package handler
 
 import (

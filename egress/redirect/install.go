@@ -198,7 +198,7 @@ func (i installer) restoreIPv6(ctx context.Context) error {
 }
 
 func readSysctl(key string) (string, error) {
-	out, err := exec.Command("sysctl", "-n", key).Output() //nolint:gosec // key is the fixed sysctl name
+	out, err := exec.CommandContext(context.Background(), "sysctl", "-n", key).Output() //nolint:gosec // key is the fixed sysctl name
 	if err != nil {
 		return "", fmt.Errorf("read %s: %w", key, err)
 	}

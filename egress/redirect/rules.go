@@ -6,6 +6,7 @@
 package redirect
 
 import (
+	"context"
 	"fmt"
 	"net"
 	"net/url"
@@ -63,13 +64,13 @@ func (p *Plan) installCommands() []Cmd {
 	cmds = append(cmds, natChain(chainPre, "PREROUTING", p.preroutingRules())...)
 	if p.ExternalIface != "" {
 		cmds = append(cmds, filterChain(chainIn, "INPUT", false, [][]string{
-			{"-i", p.ExternalIface, "-p", "tcp", "--dport", strconv.Itoa(sidecarPort), "-j", "DROP"},
+			{"-i", p.ExternalIface, "-p", protoTCP, dportOpt, strconv.Itoa(sidecarPort), "-j", "DROP"},
 		})...)
 	} else {
 		// An earlier stage's chain names an interface this machine may no longer use.
 		cmds = append(cmds, inputRemoveCommands()...)
 	}
-	udp := [][]string{{"-p", "udp", "--dport", "443", "-j", "DROP"}}
+	udp := [][]string{{"-p", "udp", dportOpt, "443", "-j", "DROP"}}
 	cmds = append(cmds, filterChain(chainUDP, "OUTPUT", true, udp)...)
 	cmds = append(cmds, filterChain(chainFwd, "FORWARD", false, udp)...)
 	return cmds
@@ -82,14 +83,14 @@ func removeCommands() []Cmd {
 		{"nat", chainPre, "PREROUTING"},
 	} {
 		cmds = append(cmds,
-			Cmd{Args: ipt(c.table, "-D", c.hook, "-p", "tcp", "-j", c.chain), Optional: true},
+			Cmd{Args: ipt(c.table, "-D", c.hook, "-p", protoTCP, "-j", c.chain), Optional: true},
 			Cmd{Args: ipt(c.table, "-F", c.chain), Optional: true},
 			Cmd{Args: ipt(c.table, "-X", c.chain), Optional: true},
 		)
 	}
 	cmds = append(cmds, inputRemoveCommands()...)
 	cmds = append(cmds,
-		Cmd{Args: ipt("filter", "-D", "OUTPUT", "-p", "udp", "--dport", "443", "-j", chainUDP), Optional: true},
+		Cmd{Args: ipt("filter", "-D", "OUTPUT", "-p", "udp", dportOpt, "443", "-j", chainUDP), Optional: true},
 		Cmd{Args: ipt("filter", "-F", chainUDP), Optional: true},
 		Cmd{Args: ipt("filter", "-X", chainUDP), Optional: true},
 		Cmd{Args: ipt("filter", "-D", "FORWARD", "-j", chainFwd), Optional: true},
@@ -109,10 +110,16 @@ func inputRemoveCommands() []Cmd {
 
 // outputRules exempts the sidecar user and lite-engine's marked sockets, then
 // redirects the proxy port and ports 80 and 443.
+const (
+	dportOpt     = "--dport"
+	returnTarget = "RETURN"
+	protoTCP     = "tcp"
+)
+
 func (p *Plan) outputRules() [][]string {
 	rules := [][]string{
-		{"-m", "owner", "--uid-owner", sidecarUser, "-j", "RETURN"},
-		{"-m", "mark", "--mark", strconv.Itoa(socketMark), "-j", "RETURN"},
+		{"-m", "owner", "--uid-owner", sidecarUser, "-j", returnTarget},
+		{"-m", "mark", "--mark", strconv.Itoa(socketMark), "-j", returnTarget},
 	}
 	return append(rules, p.redirectRules()...)
 }
@@ -124,23 +131,23 @@ func (p *Plan) preroutingRules() [][]string {
 }
 
 func (p *Plan) redirectRules() [][]string {
-	rules := [][]string{{"-d", loopbackCIDR, "-j", "RETURN"}}
-	rules = append(rules, []string{"-m", "addrtype", "--dst-type", "LOCAL", "-j", "RETURN"})
+	rules := [][]string{{"-d", loopbackCIDR, "-j", returnTarget}}
+	rules = append(rules, []string{"-m", "addrtype", "--dst-type", "LOCAL", "-j", returnTarget})
 	port := strconv.Itoa(p.ProxyPort)
 	to := strconv.Itoa(sidecarPort)
 	for _, ip := range p.ProxyIPs {
-		rules = append(rules, []string{"-p", "tcp", "-d", ip, "--dport", port, "-j", "REDIRECT", "--to-ports", to})
+		rules = append(rules, []string{"-p", protoTCP, "-d", ip, dportOpt, port, "-j", "REDIRECT", "--to-ports", to})
 	}
 	for _, dst := range p.Exempt {
-		rules = append(rules, []string{"-d", dst, "-j", "RETURN"})
+		rules = append(rules, []string{"-d", dst, "-j", returnTarget})
 	}
-	rules = append(rules, []string{"-p", "tcp", "-m", "multiport", "--dports", "80,443", "-j", "REDIRECT", "--to-ports", to})
+	rules = append(rules, []string{"-p", protoTCP, "-m", "multiport", "--dports", "80,443", "-j", "REDIRECT", "--to-ports", to})
 	return rules
 }
 
 // natChain recreates chain and jumps to it from hook for tcp.
 func natChain(chain, hook string, rules [][]string) []Cmd {
-	return chainCmds("nat", chain, []string{"-p", "tcp", "-j", chain}, hook, rules)
+	return chainCmds("nat", chain, []string{"-p", protoTCP, "-j", chain}, hook, rules)
 }
 
 // filterChain recreates chain. udpHook is true when the jump itself is limited
@@ -150,7 +157,7 @@ func natChain(chain, hook string, rules [][]string) []Cmd {
 func filterChain(chain, hook string, udpHook bool, rules [][]string) []Cmd {
 	jump := []string{"-j", chain}
 	if udpHook {
-		jump = []string{"-p", "udp", "--dport", "443", "-j", chain}
+		jump = []string{"-p", "udp", dportOpt, "443", "-j", chain}
 	}
 	return chainCmds("filter", chain, jump, hook, rules)
 }
@@ -210,12 +217,13 @@ func resolveIPv4(host string) ([]string, error) {
 		}
 		return []string{ip.To4().String()}, nil
 	}
-	ips, err := net.LookupIP(host)
+	addrs, err := net.DefaultResolver.LookupIPAddr(context.Background(), host)
 	if err != nil {
 		return nil, fmt.Errorf("proxy host lookup: %w", err)
 	}
 	var out []string
-	for _, ip := range ips {
+	for _, addr := range addrs {
+		ip := addr.IP
 		if v4 := ip.To4(); v4 != nil {
 			out = append(out, v4.String())
 		}

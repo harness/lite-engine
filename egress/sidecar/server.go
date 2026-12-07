@@ -6,6 +6,7 @@
 package sidecar
 
 import (
+	"context"
 	"errors"
 	"log"
 	"net"
@@ -62,7 +63,8 @@ func New(cfg *Config) (*Server, error) {
 
 // ListenAndServe accepts redirected connections until Close.
 func (s *Server) ListenAndServe() error {
-	ln, err := net.Listen("tcp", s.listenAddr)
+	var lc net.ListenConfig
+	ln, err := lc.Listen(context.Background(), "tcp", s.listenAddr)
 	if err != nil {
 		return err
 	}

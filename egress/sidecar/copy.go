@@ -90,7 +90,7 @@ func (s *session) splice(a, b net.Conn, act *xfer) {
 	if err == nil {
 		err = <-done
 	} else {
-		<-done
+		_ = <-done
 	}
 	s.logIOError("tunnel", err)
 }
