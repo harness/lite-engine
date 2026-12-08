@@ -20,6 +20,7 @@ import (
 
 	"github.com/harness/lite-engine/api"
 	"github.com/harness/lite-engine/duallog"
+	"github.com/harness/lite-engine/egress/redirect"
 	"github.com/harness/lite-engine/engine"
 	"github.com/harness/lite-engine/engine/spec"
 	"github.com/harness/lite-engine/livelog"
@@ -165,7 +166,7 @@ func HandleSetup(engine *engine.Engine) http.HandlerFunc { //nolint:gocyclo,funl
 		}
 		collector := osstats.New(context.Background(), statsInterval, logProcess)
 
-		setProxyEnvs(s.Envs)
+		applyProxyEnvs(&s, pcCfg.Enabled)
 		setHarnessEnvs(s.Envs)
 
 		if val, ok := s.Envs[dualLoggingEnvVar]; ok && val == "true" {
@@ -230,14 +231,7 @@ func HandleSetup(engine *engine.Engine) http.HandlerFunc { //nolint:gocyclo,funl
 			MtlsConfig:        s.MtlsConfig,
 			SanitizeConfig:    s.LogConfig.SanitizeConfig,
 		}
-		if s.EgressPolicy != nil && s.EgressPolicy.ProxyURL != "" {
-			cfg.EgressProxy = &spec.EgressProxyConfig{
-				ProxyURL: s.EgressPolicy.ProxyURL,
-				NoProxy:  s.EgressPolicy.NoProxy,
-				Username: s.EgressPolicy.Username,
-				Password: s.EgressPolicy.Password,
-			}
-		}
+		cfg.EgressProxy = egressProxyConfig(s.EgressPolicy)
 		collector.Start()
 
 		if err := engine.Setup(r.Context(), cfg); err != nil {
@@ -295,6 +289,35 @@ func getDockerSockVolume() *spec.Volume {
 			ID:   "docker",
 		},
 	}
+}
+
+// egressProxyConfig carries the stage's fleet proxy into the pipeline config.
+// A stage without a proxy URL has none.
+func egressProxyConfig(policy *api.EgressPolicy) *spec.EgressProxyConfig {
+	if policy == nil || policy.ProxyURL == "" {
+		return nil
+	}
+	return &spec.EgressProxyConfig{
+		ProxyURL:       policy.ProxyURL,
+		NoProxy:        policy.NoProxy,
+		Username:       policy.Username,
+		Password:       policy.Password,
+		SidecarEnabled: policy.SidecarEnabled,
+	}
+}
+
+// applyProxyEnvs prepares the stage's proxy variables. A stage that uses the
+// egress redirect has the credential taken out of the fleet proxy URL its steps
+// get, and lite-engine does not export that URL to its own process: its own
+// calls dial directly once the redirect is in place, and before that they must
+// not be sent to the proxy without a credential.
+func applyProxyEnvs(s *api.SetupRequest, privateConnectivity bool) {
+	processEnvs := s.Envs
+	if s.EgressPolicy != nil {
+		redirect.ScrubFor(s.Envs, s.EgressPolicy.ProxyURL, privateConnectivity, s.EgressPolicy.SidecarEnabled)
+		processEnvs = redirect.ProcessEnvFor(s.Envs, s.EgressPolicy.ProxyURL, privateConnectivity, s.EgressPolicy.SidecarEnabled)
+	}
+	setProxyEnvs(processEnvs)
 }
 
 func setProxyEnvs(environment map[string]string) {

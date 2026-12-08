@@ -6,6 +6,7 @@
 package sidecar
 
 import (
+	"context"
 	"errors"
 	"log"
 	"net"
@@ -32,7 +33,10 @@ type Server struct {
 	// originalDst reads the pre-redirect destination of a connection. Tests
 	// replace it, because they have no iptables redirect.
 	originalDst func(net.Conn) (ip string, port int, err error)
-	connID      atomic.Uint64
+	// bridgeNets lists the networks of the local Docker bridges. Tests
+	// replace it.
+	bridgeNets func() ([]*net.IPNet, error)
+	connID     atomic.Uint64
 
 	mu sync.Mutex
 	ln net.Listener
@@ -57,12 +61,14 @@ func New(cfg *Config) (*Server, error) {
 		headerTimeout: c.HeaderTimeout,
 		log:           c.Log,
 		originalDst:   originalDst,
+		bridgeNets:    localBridgeNets,
 	}, nil
 }
 
 // ListenAndServe accepts redirected connections until Close.
 func (s *Server) ListenAndServe() error {
-	ln, err := net.Listen("tcp", s.listenAddr)
+	var lc net.ListenConfig
+	ln, err := lc.Listen(context.Background(), "tcp", s.listenAddr)
 	if err != nil {
 		return err
 	}

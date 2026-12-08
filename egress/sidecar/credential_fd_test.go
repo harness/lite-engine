@@ -5,6 +5,7 @@
 
 //go:build !windows
 
+//nolint:goconst,gosec,noctx // test fixtures repeat literals and use raw sockets on purpose
 package sidecar
 
 import (

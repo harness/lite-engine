@@ -21,6 +21,7 @@ import (
 	"github.com/drone/runner-go/pipeline/runtime"
 	"github.com/harness/lite-engine/api"
 	"github.com/harness/lite-engine/duallog"
+	"github.com/harness/lite-engine/egress/redirect"
 	"github.com/harness/lite-engine/engine"
 	errorcat "github.com/harness/lite-engine/engine/errors"
 	"github.com/harness/lite-engine/engine/logutil"
@@ -95,6 +96,7 @@ func (e *StepExecutor) StartStep(ctx context.Context, r *api.StartStepRequest) e
 		return &errors.BadRequestError{Msg: "ID needs to be set"}
 	}
 	maskHarToken(r)
+	redirect.Scrub(r.Envs)
 
 	e.mu.Lock()
 	_, ok := e.stepStatus[r.ID]
@@ -175,6 +177,7 @@ func (e *StepExecutor) StartStepWithStatusUpdate(ctx context.Context, r *api.Sta
 		return &errors.BadRequestError{Msg: "ID needs to be set"}
 	}
 	maskHarToken(r)
+	redirect.Scrub(r.Envs)
 
 	// Idempotency: if a step with this ID is already running (or has already
 	// completed) we silently return success. The runner-side retry loop and
@@ -612,6 +615,8 @@ func setPrevStepExportEnvs(r *api.StartStepRequest) {
 
 func (e *StepExecutor) sendStepStatus(r *api.StartStepRequest, response *api.VMTaskExecutionResponse) {
 	delegateClient := delegate.NewFromToken(r.StepStatus.Endpoint, r.StepStatus.AccountID, r.StepStatus.Token, true, "")
+	// The status call goes to the control plane, not through the egress proxy.
+	redirect.ApplyClient(delegateClient.Client)
 
 	if err := e.sendStatus(r, delegateClient, response); err != nil {
 		logrus.WithField("id", r.ID).WithError(err).Errorln("failed to send step status")
