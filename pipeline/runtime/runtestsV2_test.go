@@ -1,7 +1,9 @@
 package runtime
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -603,17 +605,32 @@ func Test_getTestsSelection(t *testing.T) {
 }
 
 func Test_writetoBazelrcFile(t *testing.T) {
-	homeDir, err := os.UserHomeDir()
-	if err != nil {
-		return
-	}
-	t.Run("testPath", func(t *testing.T) {
-		err := writetoBazelrcFile(logrus.New(), filesystem.New())
-		if err != nil {
-			t.Errorf("writetoBazelrcFile() error = %v, wantErr %v", err, homeDir+"/.bazelrc")
-			return
-		}
-	})
+	originalUserHomeDir := userHomeDir
+	t.Cleanup(func() { userHomeDir = originalUserHomeDir })
+	homeDir := t.TempDir()
+	userHomeDir = func() (string, error) { return homeDir, nil }
+
+	err := writetoBazelrcFile(logrus.New(), filesystem.New())
+
+	assert.NoError(t, err)
+	data, readErr := os.ReadFile(filepath.Join(homeDir, ".bazelrc"))
+	assert.NoError(t, readErr)
+	assert.Equal(t, "test --test_env=JAVA_TOOL_OPTIONS", string(data))
+}
+
+func Test_writetoBazelrcFileWithoutHOME(t *testing.T) {
+	originalUserHomeDir := userHomeDir
+	t.Cleanup(func() { userHomeDir = originalUserHomeDir })
+	userHomeDir = func() (string, error) { return "", errors.New("$HOME is not defined") }
+	log := logrus.New()
+	var logs bytes.Buffer
+	log.Out = &logs
+
+	err := writetoBazelrcFile(log, filesystem.New())
+
+	assert.NoError(t, err)
+	assert.Contains(t, logs.String(), "skipping .bazelrc setup")
+	assert.Contains(t, logs.String(), "Java/Bazel test instrumentation may be affected")
 }
 
 func TestSanitizeTestGlobsV2(t *testing.T) {

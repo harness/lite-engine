@@ -1235,11 +1235,13 @@ func createSelectedTestFile(ctx context.Context, fs filesystem.FileSystem, stepI
 	return !isFilterFilePresent, nil
 }
 
+var userHomeDir = os.UserHomeDir
+
 func writetoBazelrcFile(log *logrus.Logger, fs filesystem.FileSystem) error {
-	homeDir, err := os.UserHomeDir()
+	homeDir, err := userHomeDir()
 	if err != nil {
-		log.WithError(err).Errorln("could not read home directory")
-		return err
+		log.WithError(err).Warnln("could not read home directory; skipping .bazelrc setup, Java/Bazel test instrumentation may be affected")
+		return nil
 	}
 
 	bazelrcFilePath := filepath.Join(homeDir, ".bazelrc")
