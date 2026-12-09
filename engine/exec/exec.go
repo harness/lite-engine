@@ -64,6 +64,13 @@ func Run(ctx context.Context, step *spec.Step, output io.Writer) (*pruntime.Stat
 	}
 	logrus.WithContext(ctx).Infoln(fmt.Sprintf("Started command on host for step %s %s [PID: %d]", step.ID, step.Name, cmd.Process.Pid))
 
+	// Mirror Docker detach: return once the process is launched so Stateless
+	// executors (Unified local runner) do not block on long-lived background
+	// host processes such as the Build Intelligence cache-proxy.
+	if step.Detach {
+		return &pruntime.State{Exited: false}, nil
+	}
+
 	cmdSignal := make(chan cmdResult, 1)
 	safego.WithContext(ctx, "wait_process", func(ctx context.Context) {
 		WaitForProcess(ctx, cmd, cmdSignal, step.ProcessConfig.WaitOnProcessGroup)
