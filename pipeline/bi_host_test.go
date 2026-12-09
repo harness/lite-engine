@@ -6,8 +6,11 @@ package pipeline
 
 import (
 	"net"
+	"os/exec"
+	"runtime"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -38,4 +41,29 @@ func TestIsBIHostMode(t *testing.T) {
 	assert.False(t, IsBIHostMode(nil))
 	assert.False(t, IsBIHostMode(map[string]string{}))
 	assert.True(t, IsBIHostMode(map[string]string{HARNESS_BI_HOST_MODE: "true"}))
+}
+
+func TestBIHostCleanupKillsProcessAndResetsPort(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("sleep detach test is unix-oriented")
+	}
+	var bi BIHostState
+	port, err := bi.AllocatePort()
+	require.NoError(t, err)
+	require.Greater(t, port, 0)
+
+	cmd := exec.Command("sleep", "30") //nolint:gosec
+	require.NoError(t, cmd.Start())
+	bi.TrackProcess(cmd.Process)
+
+	bi.Cleanup()
+	assert.Equal(t, 0, bi.Port())
+
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("tracked process was not killed by Cleanup")
+	}
 }

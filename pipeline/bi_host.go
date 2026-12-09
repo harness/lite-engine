@@ -62,7 +62,7 @@ func (b *BIHostState) TrackProcess(p *os.Process) {
 	b.procs = append(b.procs, p)
 }
 
-// Cleanup kills tracked host BI processes.
+// Cleanup kills tracked host BI processes and clears the stage port.
 func (b *BIHostState) Cleanup() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -70,6 +70,7 @@ func (b *BIHostState) Cleanup() {
 		_ = p.Kill()
 	}
 	b.procs = nil
+	b.port = 0
 }
 
 // ApplyBIHostEnvs merges allocated port endpoints into env. Creates the map if nil.
