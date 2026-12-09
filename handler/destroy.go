@@ -42,6 +42,7 @@ func HandleDestroy(engine *engine.Engine) http.HandlerFunc {
 
 		ctx := r.Context()
 		pcEnabled := engine.PrivateConnectivityEnabled()
+		pipeline.GetState().BIHost().Cleanup()
 		destroyErr := engine.Destroy(ctx)
 
 		if pcEnabled {

@@ -14,6 +14,7 @@ import (
 
 	pruntime "github.com/drone/runner-go/pipeline/runtime"
 	"github.com/harness/lite-engine/engine/logutil"
+	"github.com/harness/lite-engine/pipeline"
 	"github.com/harness/lite-engine/engine/spec"
 	"github.com/harness/lite-engine/internal/safego"
 	"github.com/sirupsen/logrus"
@@ -57,6 +58,9 @@ func Run(ctx context.Context, step *spec.Step, output io.Writer) (*pruntime.Stat
 	logrus.WithContext(ctx).Infoln(fmt.Sprintf("Starting command on host for step %s %s", step.ID, step.Name))
 	if err := cmd.Start(); err != nil {
 		return nil, err
+	}
+	if pipeline.IsBIHostMode(step.Envs) {
+		pipeline.GetState().BIHost().TrackProcess(cmd.Process)
 	}
 	logrus.WithContext(ctx).Infoln(fmt.Sprintf("Started command on host for step %s %s [PID: %d]", step.ID, step.Name, cmd.Process.Pid))
 
