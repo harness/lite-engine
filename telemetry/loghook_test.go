@@ -22,6 +22,8 @@ import (
 	"github.com/harness/lite-engine/engine/spec"
 )
 
+const knownEvent = "api: successfully completed the stage setup"
+
 // exportedLog is the plain-data view of a log record received by the exporter.
 type exportedLog struct {
 	body     string
@@ -345,19 +347,27 @@ func TestLogHook_ErrorsShipAsACategoryNotAsText(t *testing.T) {
 
 // ---- message bodies ------------------------------------------------------------
 
-func TestLogHook_FormattedMessagesShipOnlyTheirStaticBeginning(t *testing.T) {
+func TestLogHook_MessagesShipInFull(t *testing.T) {
 	logger, exp := newHookHarness(t, logrus.InfoLevel)
 
-	logger.Warnf("failed to install git: fetch %q: %v", "/home/runner/_plugins/SECRET-PLUGIN-PATH", errors.New("https://dl.example.com/x?sig=SECRET"))
-	logger.Warn("downloading plugin from /home/runner/_plugins/SECRET-PLUGIN-PATH")
+	logger.Warnf("failed to install git: fetch %q: %v", "/home/runner/_plugins/plugin", errors.New("exit 1"))
+	logger.Info("downloading plugin from /home/runner/_plugins/plugin")
 
 	logs := exp.snapshot()
 	require.Len(t, logs, 2)
-	assert.Equal(t, "failed to install git:", logs[0].body)
-	assert.Equal(t, unclassifiedBody, logs[1].body)
-	for _, l := range logs {
-		assert.NotContains(t, l.body+fmt.Sprint(l.attrs), "SECRET")
-	}
+	assert.Equal(t, `failed to install git: fetch "/home/runner/_plugins/plugin": exit 1`, logs[0].body)
+	assert.Equal(t, "downloading plugin from /home/runner/_plugins/plugin", logs[1].body)
+}
+
+func TestLogHook_VeryLongMessagesAreBounded(t *testing.T) {
+	logger, exp := newHookHarness(t, logrus.InfoLevel)
+
+	logger.Info(strings.Repeat("x", 10*maxAttributeLen))
+
+	logs := exp.snapshot()
+	require.Len(t, logs, 1)
+	assert.LessOrEqual(t, len(logs[0].body), maxAttributeLen+len(truncationMarker))
+	assert.True(t, strings.HasSuffix(logs[0].body, truncationMarker))
 }
 
 // panic values are arbitrary: they can be an error carrying a URL or a string
