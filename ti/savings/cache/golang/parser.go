@@ -56,8 +56,19 @@ func ParseSavings(workspace string, log *logrus.Logger, envs map[string]string) 
 }
 
 // defaultSharedEngineVolPath mirrors pipeline.GetSharedVolPath() / harness-cache
-// helper_bi.sharedEngineVolPathFn.
+// helper_bi.sharedEngineVolPathFn. Prefer an engine directory that exists so
+// step-scoped HARNESS_WORKDIR (workspace) does not hide the bind-mounted
+// /tmp/engine (Windows: C:\tmp\engine).
 func defaultSharedEngineVolPath(envs map[string]string) string {
+	candidates := []string{"/tmp/engine", `C:\tmp\engine`, `\tmp\engine`}
+	if workdir := envValue(envs, "HARNESS_WORKDIR"); workdir != "" {
+		candidates = append(candidates, filepath.Join(workdir, "tmp", "engine"))
+	}
+	for _, cand := range candidates {
+		if fi, err := os.Stat(cand); err == nil && fi.IsDir() {
+			return cand
+		}
+	}
 	if workdir := envValue(envs, "HARNESS_WORKDIR"); workdir != "" {
 		return filepath.Join(workdir, "tmp", "engine")
 	}
@@ -74,11 +85,21 @@ func findReportFiles(workspace string, envs map[string]string) []string {
 		if path == "" {
 			return
 		}
-		if _, ok := seen[path]; ok {
+		// Canonicalize so Windows aliases of the same file are deduped.
+		// Example: HARNESS_GO_CACHE_REPORT_PATH=C:\tmp\engine\go-cache-report.json
+		// and sharedEngineVolPath=/tmp/engine → \tmp\engine\go-cache-report.json
+		// both resolve to the same path on drive C:. Without Abs, the first
+		// successful parse removes the file and the second open errors with
+		// "failed to parse go cache report".
+		path = filepath.Clean(path)
+		if abs, err := filepath.Abs(path); err == nil {
+			path = abs
+		}
+		if _, ok := seen[strings.ToLower(path)]; ok {
 			return
 		}
 		if _, err := os.Stat(path); err == nil {
-			seen[path] = struct{}{}
+			seen[strings.ToLower(path)] = struct{}{}
 			candidates = append(candidates, path)
 		}
 	}
@@ -87,10 +108,18 @@ func findReportFiles(workspace string, envs map[string]string) []string {
 		add(explicit)
 	}
 	// Prefer the LE shared engine volume (mounted into containerized steps on
-	// hosted/VM/local Docker). Same location bi-go uses so host-side LE can
-	// read the report after the step. K8s has no /tmp/engine — skipped.
+	// hosted/VM/local Docker). Writers nest under harness/<scope>/ so concurrent
+	// stages do not clobber each other; keep the legacy flat path for older
+	// go-cache-proxy builds. K8s has no /tmp/engine — skipped.
 	if eng := sharedEngineVolPath(envs); eng != "" {
-		add(filepath.Join(eng, "go-cache-report.json"))
+		cleanEng := filepath.Clean(eng)
+		add(filepath.Join(cleanEng, "harness", executionScopeWithEnvs(envs), "go-cache-report.json"))
+		add(filepath.Join(cleanEng, "go-cache-report.json"))
+		if matches, err := zglob.Glob(filepath.Join(cleanEng, "harness", "*", "go-cache-report.json")); err == nil {
+			for _, m := range matches {
+				add(m)
+			}
+		}
 	}
 	if tmpPath := envValue(envs, "HARNESS_TMP_PATH"); tmpPath != "" {
 		isolated := isolateSharedTmpWithEnvs(tmpPath, envs)
@@ -98,6 +127,14 @@ func findReportFiles(workspace string, envs map[string]string) []string {
 		if isolated != filepath.Clean(tmpPath) {
 			_ = os.Remove(filepath.Join(filepath.Clean(tmpPath), "go-cache-report.json"))
 			_ = os.Remove(filepath.Join(filepath.Clean(tmpPath), "harness-go-cache-report.json"))
+			// Also pick up reports written under harness/<scope>/ when the
+			// writer used a different fallback scope (historical pid-* vs
+			// unknown) or a sibling execution id still on disk.
+			if matches, err := zglob.Glob(filepath.Join(filepath.Clean(tmpPath), "harness", "*", "go-cache-report.json")); err == nil {
+				for _, m := range matches {
+					add(m)
+				}
+			}
 		}
 	}
 	if workspace != "" {

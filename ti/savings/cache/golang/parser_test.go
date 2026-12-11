@@ -176,20 +176,27 @@ func TestEnvValue_PrefersStepEnvs(t *testing.T) {
 
 func TestDefaultSharedEngineVolPath(t *testing.T) {
 	t.Setenv("HARNESS_WORKDIR", "")
-	if got := defaultSharedEngineVolPath(nil); got != "/tmp/engine" {
-		t.Fatalf("defaultSharedEngineVolPath(nil) = %q, want /tmp/engine", got)
+	got := defaultSharedEngineVolPath(nil)
+	if got != "/tmp/engine" && got != `C:\tmp\engine` && got != `\tmp\engine` {
+		t.Fatalf("defaultSharedEngineVolPath(nil) = %q, want canonical engine path", got)
 	}
+	// When workdir/tmp/engine exists and canonical paths do not, prefer workdir.
+	// On developer machines /tmp/engine often exists — accept either.
 	workdir := t.TempDir()
-	envs := map[string]string{"HARNESS_WORKDIR": workdir}
-	want := filepath.Join(workdir, "tmp", "engine")
-	if got := defaultSharedEngineVolPath(envs); got != want {
-		t.Fatalf("defaultSharedEngineVolPath(envs) = %q, want %q", got, want)
+	eng := filepath.Join(workdir, "tmp", "engine")
+	if err := os.MkdirAll(eng, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	got = defaultSharedEngineVolPath(map[string]string{"HARNESS_WORKDIR": workdir})
+	if got != eng && got != "/tmp/engine" && got != `C:\tmp\engine` && got != `\tmp\engine` {
+		t.Fatalf("defaultSharedEngineVolPath(envs) = %q, want %q or canonical", got, eng)
 	}
 }
 
 // TestParseSavings_SharedEngineVolFindsReport covers CI-25598: go-cache-proxy
 // writes under /tmp/engine (LE shared vol) so containerized hosted/VM steps
-// remain visible to host-side lite-engine after the step exits.
+// remain visible to host-side lite-engine after the step exits. Legacy flat
+// path remains readable for older cache-proxy builds.
 func TestParseSavings_SharedEngineVolFindsReport(t *testing.T) {
 	t.Setenv("HARNESS_TMP_PATH", "")
 	t.Setenv("HARNESS_EXECUTION_ID", "")
@@ -232,6 +239,82 @@ func TestParseSavings_SharedEngineVolFindsReport(t *testing.T) {
 	}
 	if _, err := os.Stat(reportPath); !os.IsNotExist(err) {
 		t.Fatalf("expected report to be removed after parse, err=%v", err)
+	}
+}
+
+// TestParseSavings_SharedEngineVolScopedReport covers per-execution nesting
+// under engine/harness/<executionId>/go-cache-report.json.
+func TestParseSavings_SharedEngineVolScopedReport(t *testing.T) {
+	t.Setenv("HARNESS_TMP_PATH", "")
+	t.Setenv(envGoReportPath, "")
+	t.Setenv("HARNESS_EXECUTION_ID", "exec-scoped")
+
+	engine := t.TempDir()
+	orig := sharedEngineVolPath
+	sharedEngineVolPath = func(map[string]string) string { return engine }
+	t.Cleanup(func() { sharedEngineVolPath = orig })
+
+	reportPath := filepath.Join(engine, "harness", "exec-scoped", "go-cache-report.json")
+	if err := os.MkdirAll(filepath.Dir(reportPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	payload := map[string]any{
+		jsonVersion:    1,
+		jsonGets:       10,
+		jsonHits:       8,
+		jsonMisses:     2,
+		jsonPuts:       0,
+		jsonDurationMs: 420,
+	}
+	data, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(reportPath, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	state, reports, duration, err := ParseSavings(t.TempDir(), logrus.New(), map[string]string{
+		"HARNESS_EXECUTION_ID": "exec-scoped",
+	})
+	if err != nil {
+		t.Fatalf("ParseSavings error: %v", err)
+	}
+	if state != types.OPTIMIZED {
+		t.Fatalf("state = %s, want OPTIMIZED", state)
+	}
+	if len(reports) != 1 || reports[0].Hits != 8 {
+		t.Fatalf("unexpected reports: %+v", reports)
+	}
+	if duration != 420 {
+		t.Fatalf("duration = %d, want 420", duration)
+	}
+	if _, err := os.Stat(reportPath); !os.IsNotExist(err) {
+		t.Fatalf("expected scoped report removed after parse, err=%v", err)
+	}
+}
+
+func TestFindReportFiles_EngineScopedAndFlat(t *testing.T) {
+	t.Setenv("HARNESS_TMP_PATH", "")
+	t.Setenv(envGoReportPath, "")
+	engine := t.TempDir()
+	orig := sharedEngineVolPath
+	sharedEngineVolPath = func(map[string]string) string { return engine }
+	t.Cleanup(func() { sharedEngineVolPath = orig })
+
+	scoped := filepath.Join(engine, "harness", "exec-1", "go-cache-report.json")
+	flat := filepath.Join(engine, "go-cache-report.json")
+	if err := os.MkdirAll(filepath.Dir(scoped), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{scoped, flat} {
+		if err := os.WriteFile(p, []byte(`{"version":1}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	files := findReportFiles("", map[string]string{"HARNESS_EXECUTION_ID": "exec-1"})
+	if len(files) < 2 {
+		t.Fatalf("expected scoped+flat candidates, got %v", files)
 	}
 }
 
@@ -367,6 +450,34 @@ func TestFindReportFiles_DedupesPaths(t *testing.T) {
 	files := findReportFiles(dir, envs)
 	if len(files) != 1 {
 		t.Fatalf("expected deduped single candidate, got %v", files)
+	}
+}
+
+// TestFindReportFiles_DedupesAbsAliases covers the Windows dual-path case:
+// sharedEngineVolPath=/tmp/engine → \tmp\engine\go-cache-report.json and an
+// explicit C:\tmp\... path must collapse to one candidate after Abs+Clean so
+// ParseSavings does not remove-then-reopen the same file.
+func TestFindReportFiles_DedupesAbsAliases(t *testing.T) {
+	dir := t.TempDir()
+	reportPath := filepath.Join(dir, "go-cache-report.json")
+	if err := os.WriteFile(reportPath, []byte(`{"version":1,"gets":1,"hits":1}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(dir, ".", "go-cache-report.json")
+	orig := sharedEngineVolPath
+	sharedEngineVolPath = func(map[string]string) string { return dir }
+	t.Cleanup(func() { sharedEngineVolPath = orig })
+
+	files := findReportFiles("", map[string]string{envGoReportPath: alias})
+	if len(files) != 1 {
+		t.Fatalf("expected single Abs-deduped candidate, got %v", files)
+	}
+	state, _, _, err := ParseSavings("", logrus.New(), map[string]string{envGoReportPath: alias})
+	if err != nil {
+		t.Fatalf("ParseSavings error: %v", err)
+	}
+	if state != types.OPTIMIZED {
+		t.Fatalf("state=%s, want OPTIMIZED", state)
 	}
 }
 

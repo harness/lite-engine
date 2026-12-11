@@ -36,6 +36,8 @@ func ParseAndUploadSavings(ctx context.Context, workspace string, log *logrus.Lo
 		if tiErr == nil {
 			log.Infof("Successfully uploaded savings for feature %s in %0.2f seconds",
 				types.TI, time.Since(tiStart).Seconds())
+		} else {
+			log.WithError(tiErr).Warnf("failed to upload savings for feature %s", types.TI)
 		}
 	}
 
@@ -51,6 +53,8 @@ func ParseAndUploadSavings(ctx context.Context, workspace string, log *logrus.Lo
 				if tiErr == nil {
 					log.Infof("Successfully uploaded savings for feature %s in %0.2f seconds",
 						types.DLC, time.Since(tiStart).Seconds())
+				} else {
+					log.WithError(tiErr).Warnf("failed to upload savings for feature %s", types.DLC)
 				}
 				telemetryData.DlcMetadata.TotalLayers = savingsRequest.DlcMetrics.TotalLayers
 				telemetryData.DlcMetadata.Cached = savingsRequest.DlcMetrics.Cached
@@ -100,6 +104,8 @@ func parseAndUploadCacheSavings(ctx context.Context, workspace string, log *logr
 	if tiErr == nil {
 		log.Infof("Successfully uploaded savings for feature %s in %0.2f seconds",
 			types.BUILD_CACHE, time.Since(tiStart).Seconds())
+	} else {
+		log.WithError(tiErr).Warnf("failed to upload savings for feature %s", types.BUILD_CACHE)
 	}
 
 	totaltasks, cachedtasks := gradle.GetMetadataFromGradleMetrics(&savingsRequest)

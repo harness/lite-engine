@@ -235,7 +235,13 @@ func appendWorkloadIdentityMount(config *container.HostConfig, step *spec.Step) 
 func toNetConfig(pipelineConfig *spec.PipelineConfig, proc *spec.Step) *network.NetworkingConfig {
 	// if the user overrides the default network we do not
 	// attach to the user-defined network.
-	if proc.Network != "" && proc.Name != buildCacheStepName {
+	// Exception: Build Intelligence cache-proxy may set Network=nat on Windows
+	// so HostPort publish works, while still needing the stage network +
+	// harnesscache alias for container Run steps. Match by Name or ID, and
+	// always dual-attach when PortBindings are present.
+	isBuildCache := proc.Name == buildCacheStepName || proc.ID == buildCacheStepName ||
+		strings.HasSuffix(proc.ID, "_"+buildCacheStepName) || strings.Contains(proc.ID, buildCacheStepName)
+	if proc.Network != "" && !isBuildCache && len(proc.PortBindings) == 0 {
 		return &network.NetworkingConfig{}
 	}
 	endpoints := map[string]*network.EndpointSettings{}
