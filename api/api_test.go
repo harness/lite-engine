@@ -14,7 +14,7 @@ import (
 // cleanly through JSON with the field names we ship on the wire.
 func TestEgressPolicy_MarshalUnmarshal(t *testing.T) {
 	in := EgressPolicy{Username: "acct-abc", Password: "tok-xyz"}
-	b, err := json.Marshal(in)
+	b, err := json.Marshal(in) //nolint:gosec // test fixture value, not a secret
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
 	}

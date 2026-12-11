@@ -96,7 +96,7 @@ func (h *logHook) emit(entry *logrus.Entry) {
 	rec.SetObservedTimestamp(time.Now())
 	rec.SetSeverity(severityOf(entry.Level))
 	rec.SetSeverityText(entry.Level.String())
-	rec.SetBody(attribute.StringValue(exportableBody(entry.Message)))
+	rec.SetBody(attribute.StringValue(bounded(entry.Message)))
 	rec.AddAttributes(h.attributes(entry)...)
 	h.logger.Emit(context.Background(), rec)
 }

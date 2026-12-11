@@ -52,10 +52,15 @@ func startTelemetry(starter telemetryStarter, cfg *api.TelemetryConfig, log *log
 }
 
 // needsClockRepair reports whether setup must repair the system clock itself:
-// ARM64 Linux VMs resumed from hibernate come back with a stale clock. With
-// private connectivity the clock is repaired earlier, before joining.
+// ARM64 Linux VMs resumed from hibernate come back with a stale clock, and
+// ARM64 macOS (Apple Silicon) runners can drift enough to break short-lived
+// JWTs (e.g. GCS/OIDC auth) when network time sync lags. With private
+// connectivity the clock is repaired earlier, before joining.
 func needsClockRepair(privateConnectivity bool, goos, goarch string) bool {
-	return !privateConnectivity && goos == "linux" && goarch == "arm64"
+	if privateConnectivity || goarch != "arm64" {
+		return false
+	}
+	return goos == "linux" || goos == "darwin"
 }
 
 // startTelemetryAfterClockRepair repairs the clock (when repair is true) and

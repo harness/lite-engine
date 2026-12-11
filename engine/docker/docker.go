@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/harness/lite-engine/egress/redirect"
 	dockerimage "github.com/harness/lite-engine/engine/docker/image"
 	"github.com/harness/lite-engine/engine/logutil"
 	"github.com/harness/lite-engine/engine/spec"
@@ -72,6 +73,9 @@ type Docker struct {
 	// The Docker engine should just be a simple wrapper around docker which does
 	// not keep track of the containers it creates.
 	containers []Container
+
+	// egress replaces the egress actions in tests. Nil means the real ones.
+	egress *egressSteps
 }
 
 type Container struct {
@@ -151,21 +155,100 @@ func clearProxyForPrivateConnectivity(ctx context.Context, goos string) error {
 	return nil
 }
 
+// egressSteps are the actions configureEgress chooses between. Setup uses the
+// real ones. A test swaps them to check which branch a pipeline shape takes,
+// because the real ones need iptables, systemd and a Docker daemon.
+type egressSteps struct {
+	applies     func(proxyURL string, privateConnectivity bool) bool
+	clearProxy  func(ctx context.Context, goos string) error
+	install     func(ctx context.Context, proxy redirect.Proxy) error
+	remove      func(ctx context.Context, goos string) error
+	applyProxy  func(ctx context.Context, policy *spec.EgressProxyConfig, goos string) error
+	daemonProxy func(ctx context.Context, pipelineConfig *spec.PipelineConfig)
+}
+
+func (e *Docker) steps() egressSteps {
+	if e.egress != nil {
+		return *e.egress
+	}
+	return egressSteps{
+		applies:     redirect.Applies,
+		clearProxy:  clearProxyForPrivateConnectivity,
+		install:     redirect.Install,
+		remove:      removeLinuxRedirect,
+		applyProxy:  setupEgressProxy,
+		daemonProxy: e.setProxyInDockerDaemon,
+	}
+}
+
+// configureEgress installs the sidecar redirect, or the explicit proxy, for
+// this stage. A stage that does not use the redirect removes one left behind
+// on a reused VM.
+func (e *Docker) configureEgress(ctx context.Context, pipelineConfig *spec.PipelineConfig) error {
+	steps := e.steps()
+	goos := pipelineConfig.Platform.OS
+	if pipelineConfig.PrivateConnectivity {
+		if err := steps.clearProxy(ctx, goos); err != nil {
+			return fmt.Errorf("failed to clear inherited proxy before private connectivity setup: %w", err)
+		}
+		return steps.remove(ctx, goos)
+	}
+	policy := pipelineConfig.EgressProxy
+	isLinux := goos == "linux"
+	if policy != nil && isLinux && policy.SidecarEnabled && steps.applies(policy.ProxyURL, false) {
+		logrus.Infoln("setup: installing egress sidecar redirect")
+		err := steps.install(ctx, redirect.Proxy{
+			URL:      policy.ProxyURL,
+			Username: policy.Username,
+			Password: policy.Password,
+			NoProxy:  policy.NoProxy,
+		})
+		if err != nil {
+			return fmt.Errorf("failed to install egress sidecar: %w", err)
+		}
+		return nil
+	}
+	if policy != nil && policy.ProxyURL != "" {
+		// An earlier stage on this VM may have left a redirect that holds its
+		// credential, so it must go before this stage uses the proxy.
+		if err := steps.remove(ctx, goos); err != nil {
+			return err
+		}
+		if policy.SidecarEnabled && isLinux {
+			// Only a VM without CI_EGRESS_SIDECAR reaches this branch with the flag
+			// set, so say so instead of leaving the stage on the proxy silently.
+			logrus.Warnln("setup: the stage asked for the egress sidecar but this VM cannot run it; using the explicit proxy")
+		}
+		logrus.WithField("proxy_url", policy.ProxyURL).Infoln("setup: applying egress proxy config")
+		if err := steps.applyProxy(ctx, policy, goos); err != nil {
+			return fmt.Errorf("failed to configure docker proxy for egress: %w", err)
+		}
+		return nil
+	}
+	if _, ok := pipelineConfig.Envs[harnessHTTPSProxy]; ok {
+		steps.daemonProxy(ctx, pipelineConfig)
+	}
+	return steps.remove(ctx, goos)
+}
+
+// removeLinuxRedirect deletes a redirect left by an earlier stage on this VM.
+// With CI_EGRESS_SIDECAR unset it does nothing.
+func removeLinuxRedirect(ctx context.Context, goos string) error {
+	if goos != "linux" {
+		return nil
+	}
+	if err := redirect.Remove(ctx); err != nil {
+		return fmt.Errorf("failed to remove egress redirect: %w", err)
+	}
+	return nil
+}
+
 // Setup the pipeline environment.
 func (e *Docker) Setup(ctx context.Context, pipelineConfig *spec.PipelineConfig) error {
 	// creates the default temporary (local) volumes
 	// that are mounted into each container step.
-	if pipelineConfig.PrivateConnectivity {
-		if err := clearProxyForPrivateConnectivity(ctx, pipelineConfig.Platform.OS); err != nil {
-			return fmt.Errorf("failed to clear inherited proxy before private connectivity setup: %w", err)
-		}
-	} else if pipelineConfig.EgressProxy != nil && pipelineConfig.EgressProxy.ProxyURL != "" {
-		logrus.WithField("proxy_url", pipelineConfig.EgressProxy.ProxyURL).Infoln("setup: applying egress proxy config")
-		if err := setupEgressProxy(ctx, pipelineConfig.EgressProxy, pipelineConfig.Platform.OS); err != nil {
-			return fmt.Errorf("failed to configure docker proxy for egress: %w", err)
-		}
-	} else if _, ok := pipelineConfig.Envs[harnessHTTPSProxy]; ok {
-		e.setProxyInDockerDaemon(ctx, pipelineConfig)
+	if err := e.configureEgress(ctx, pipelineConfig); err != nil {
+		return err
 	}
 
 	for _, vol := range pipelineConfig.Volumes {

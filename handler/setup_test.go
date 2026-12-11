@@ -2,16 +2,36 @@
 // Use of this source code is governed by the Polyform License
 // that can be found in the LICENSE file.
 
+//nolint:goconst,gosec,noctx // test fixtures repeat literals and use raw sockets on purpose
 package handler
 
 import (
+	"bytes"
+	"context"
 	"os"
+	"path/filepath"
+	"runtime"
 	"testing"
+
+	"github.com/sirupsen/logrus"
+	"github.com/stretchr/testify/require"
 
 	"github.com/harness/lite-engine/api"
 	"github.com/harness/lite-engine/pc"
-	"github.com/stretchr/testify/require"
 )
+
+// captureLogrusOutput runs fn with the standard logrus logger redirected to a buffer, so
+// tests can assert on the warn/info messages the clock-sync code logs instead of only on
+// whether it panics.
+func captureLogrusOutput(t *testing.T, fn func()) string {
+	t.Helper()
+	var buf bytes.Buffer
+	orig := logrus.StandardLogger().Out
+	logrus.SetOutput(&buf)
+	t.Cleanup(func() { logrus.SetOutput(orig) })
+	fn()
+	return buf.String()
+}
 
 func TestSetHarnessEnvs_IncludesTmpPathForGoSavings(t *testing.T) {
 	keys := []string{
@@ -126,4 +146,156 @@ func TestPrivateConnectivitySetupGuardResetsAfterCleanup(t *testing.T) {
 
 	_, err = guard.isCompletedReplay(cfg, true)
 	require.ErrorContains(t, err, "without a completed setup")
+}
+
+// ---- darwin clock sync ------------------------------------------------------
+//
+// The exec-based success/failure-path tests for syncSystemClockDarwin/syncSystemClockLinux live
+// in setup_unix_test.go: they depend on launching extensionless shell-script stand-ins, which
+// Windows's os/exec cannot do.
+
+func TestDarwinClockSyncCommand_RunsDirectlyAsRoot(t *testing.T) {
+	cmd := darwinClockSyncCommand(context.Background(), 0, "/usr/bin/sntp", "-sS", "time.apple.com")
+
+	require.Equal(t, []string{"/usr/bin/env", "/usr/bin/sntp", "-sS", "time.apple.com"}, cmd.Args,
+		"the exec'd binary is always the literal /usr/bin/env, with the dynamic path passed only as its argument")
+	require.Equal(t, clockSyncWaitDelay, cmd.WaitDelay)
+	require.NotNil(t, cmd.Cancel, "cancellation must reach a sudo-forked grandchild, not just the direct child")
+}
+
+func TestDarwinClockSyncCommand_CancelIsNoOpBeforeStart(t *testing.T) {
+	cmd := darwinClockSyncCommand(context.Background(), 0, "/usr/bin/sntp", "-sS", "time.apple.com")
+
+	require.NoError(t, cmd.Cancel(), "canceling a command that was never started has no process group to kill")
+}
+
+func TestDarwinClockSyncCommand_WrapsInNonInteractiveSudoWhenNotRoot(t *testing.T) {
+	cmd := darwinClockSyncCommand(context.Background(), 501, "/usr/bin/sntp", "-sS", "time.apple.com")
+
+	require.Equal(t, []string{"/usr/bin/sudo", "-n", "/usr/bin/env", "/usr/bin/sntp", "-sS", "time.apple.com"}, cmd.Args,
+		"-n prevents sudo from blocking setup on a password prompt it cannot answer")
+	require.Equal(t, clockSyncWaitDelay, cmd.WaitDelay)
+}
+
+func withMissingSntpBinary(t *testing.T) {
+	t.Helper()
+	orig := sntpBinary
+	sntpBinary = filepath.Join(t.TempDir(), "missing-sntp")
+	t.Cleanup(func() { sntpBinary = orig })
+}
+
+func TestSyncSystemClockDarwin_NoOpsWhenSntpIsMissing(t *testing.T) {
+	withMissingSntpBinary(t)
+
+	require.NotPanics(t, func() { syncSystemClockDarwin(0) })
+}
+
+// ---- linux clock sync --------------------------------------------------------
+
+func TestSyncSystemClockLinux_NoOpsWhenChronycIsMissing(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+
+	require.NotPanics(t, func() { syncSystemClockLinux() })
+}
+
+// ---- dispatch -----------------------------------------------------------------
+
+func TestSyncSystemClock_NoOpsOnUnrecognizedOrMissingToolingWithoutPanicking(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	withMissingSntpBinary(t)
+
+	require.NotPanics(t, func() { syncSystemClock(nil) })
+}
+
+func TestSyncSystemClock_SkipsEntirelyWhenDisabledViaEnvVar(t *testing.T) {
+	// If the dispatcher ran at all past the opt-out check, it would need real tooling on PATH
+	// (or sntpBinary) to no-op quietly; deliberately leave both pointing at nothing so any
+	// unexpected fallthrough would panic instead of silently passing.
+	t.Setenv("PATH", t.TempDir())
+	withMissingSntpBinary(t)
+
+	output := captureLogrusOutput(t, func() {
+		syncSystemClock(map[string]string{clockSyncDisableEnvVar: "1"})
+	})
+
+	require.Contains(t, output, "clock sync disabled")
+}
+
+const (
+	// redirectOS is the only OS the egress redirect runs on.
+	redirectOS = "linux"
+
+	testFleetProxy       = "http://acct:secret@172.16.0.11:3128"
+	testBareFleetProxy   = "http://172.16.0.11:3128"
+	testCustomerProxyURL = "http://proxy.corp:8080"
+)
+
+// holdProxyEnvs restores the process proxy variables after a test.
+func holdProxyEnvs(t *testing.T, values map[string]string) {
+	t.Helper()
+	for _, name := range []string{"http_proxy", "https_proxy", "no_proxy", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY"} {
+		t.Setenv(name, values[name])
+	}
+}
+
+// With the redirect in use, the steps get the bare proxy address, and
+// lite-engine's own process neither takes the proxy from the stage nor loses
+// what it already had. It still takes NO_PROXY.
+func TestApplyProxyEnvsKeepsTheFleetProxyOutOfTheProcess(t *testing.T) {
+	if runtime.GOOS != redirectOS {
+		t.Skip("the redirect is only used on Linux")
+	}
+	t.Setenv("CI_EGRESS_SIDECAR", "true")
+	holdProxyEnvs(t, map[string]string{"HTTPS_PROXY": testFleetProxy})
+
+	s := &api.SetupRequest{}
+	s.Envs = map[string]string{
+		"HTTPS_PROXY": testFleetProxy,
+		"http_proxy":  testFleetProxy,
+		"NO_PROXY":    "localhost",
+	}
+	s.EgressPolicy = &api.EgressPolicy{ProxyURL: testFleetProxy, SidecarEnabled: true}
+
+	applyProxyEnvs(s, false)
+
+	require.Equal(t, testBareFleetProxy, s.Envs["HTTPS_PROXY"], "steps get the bare address")
+	require.Equal(t, testBareFleetProxy, s.Envs["http_proxy"], "steps get the bare address")
+	require.Equal(t, testFleetProxy, os.Getenv("HTTPS_PROXY"), "the process kept what it had")
+	require.Empty(t, os.Getenv("http_proxy"), "the process did not take the proxy from the stage")
+	require.Equal(t, "localhost", os.Getenv("NO_PROXY"))
+}
+
+// Without the sidecar, or for a customer proxy, the process takes the stage's
+// proxy variables as it always did.
+func TestApplyProxyEnvsExportsTheProxyWhenTheRedirectIsNotUsed(t *testing.T) {
+	if runtime.GOOS == redirectOS {
+		t.Setenv("CI_EGRESS_SIDECAR", "true")
+	}
+	cases := map[string]struct {
+		policy   *api.EgressPolicy
+		httpsEnv string
+	}{
+		"stage did not ask for the sidecar": {
+			policy:   &api.EgressPolicy{ProxyURL: testFleetProxy},
+			httpsEnv: testFleetProxy,
+		},
+		"no egress policy": {httpsEnv: testFleetProxy},
+		"customer proxy": {
+			policy:   &api.EgressPolicy{ProxyURL: testFleetProxy, SidecarEnabled: true},
+			httpsEnv: testCustomerProxyURL,
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			holdProxyEnvs(t, nil)
+			s := &api.SetupRequest{}
+			s.EgressPolicy = tc.policy
+			s.Envs = map[string]string{"HTTPS_PROXY": tc.httpsEnv, "NO_PROXY": "localhost"}
+
+			applyProxyEnvs(s, false)
+
+			require.Equal(t, tc.httpsEnv, os.Getenv("HTTPS_PROXY"))
+			require.Equal(t, "localhost", os.Getenv("NO_PROXY"))
+		})
+	}
 }
