@@ -297,6 +297,34 @@ func TestParseSavings_SharedEngineVolScopedReport(t *testing.T) {
 func TestFindReportFiles_EngineScopedAndFlat(t *testing.T) {
 	t.Setenv("HARNESS_TMP_PATH", "")
 	t.Setenv(envGoReportPath, "")
+	t.Setenv("HARNESS_EXECUTION_ID", "")
+	t.Setenv("HARNESS_STAGE_ID", "")
+	t.Setenv("HARNESS_BUILD_ID", "")
+	engine := t.TempDir()
+	orig := sharedEngineVolPath
+	sharedEngineVolPath = func(map[string]string) string { return engine }
+	t.Cleanup(func() { sharedEngineVolPath = orig })
+
+	// Flat path is only consulted when scope is "unknown" (no execution id).
+	scoped := filepath.Join(engine, "harness", "unknown", "go-cache-report.json")
+	flat := filepath.Join(engine, "go-cache-report.json")
+	if err := os.MkdirAll(filepath.Dir(scoped), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{scoped, flat} {
+		if err := os.WriteFile(p, []byte(`{"version":1}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	files := findReportFiles("", nil)
+	if len(files) < 2 {
+		t.Fatalf("expected scoped+flat candidates for unknown scope, got %v", files)
+	}
+}
+
+func TestFindReportFiles_KnownScopeSkipsSharedFlat(t *testing.T) {
+	t.Setenv("HARNESS_TMP_PATH", "")
+	t.Setenv(envGoReportPath, "")
 	engine := t.TempDir()
 	orig := sharedEngineVolPath
 	sharedEngineVolPath = func(map[string]string) string { return engine }
@@ -313,8 +341,10 @@ func TestFindReportFiles_EngineScopedAndFlat(t *testing.T) {
 		}
 	}
 	files := findReportFiles("", map[string]string{"HARNESS_EXECUTION_ID": "exec-1"})
-	if len(files) < 2 {
-		t.Fatalf("expected scoped+flat candidates, got %v", files)
+	for _, f := range files {
+		if filepath.Clean(f) == filepath.Clean(flat) {
+			t.Fatalf("known scope must not pick shared flat report: %v", files)
+		}
 	}
 }
 
@@ -359,7 +389,7 @@ func TestFindReportFiles_IgnoresSiblingExecutionScopes(t *testing.T) {
 	}
 }
 
-func TestFindReportFiles_UnknownFallbackOnlyWhenScopedMissing(t *testing.T) {
+func TestFindReportFiles_KnownScopeSkipsSharedUnknown(t *testing.T) {
 	t.Setenv("HARNESS_TMP_PATH", "")
 	t.Setenv(envGoReportPath, "")
 	engine := t.TempDir()
@@ -375,14 +405,10 @@ func TestFindReportFiles_UnknownFallbackOnlyWhenScopedMissing(t *testing.T) {
 		t.Fatal(err)
 	}
 	files := findReportFiles("", map[string]string{"HARNESS_EXECUTION_ID": "exec-missing"})
-	found := false
 	for _, f := range files {
 		if filepath.Clean(f) == filepath.Clean(unknown) {
-			found = true
+			t.Fatalf("known scope must not fall back to shared harness/unknown: %v", files)
 		}
-	}
-	if !found {
-		t.Fatalf("expected unknown fallback when scoped path missing, got %v", files)
 	}
 }
 
@@ -531,7 +557,13 @@ func TestFindReportFiles_DedupesAbsAliases(t *testing.T) {
 	if err := os.WriteFile(reportPath, []byte(`{"version":1,"gets":1,"hits":1}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	alias := filepath.Join(dir, ".", "go-cache-report.json")
+	// filepath.Join cleans "." away, so build the alias by concatenation so the
+	// raw string differs from reportPath before Abs+Clean (otherwise the test
+	// would not catch a plain-string dedup regression).
+	alias := dir + string(filepath.Separator) + "." + string(filepath.Separator) + "go-cache-report.json"
+	if alias == reportPath {
+		t.Fatalf("alias %q must differ textually from reportPath before Abs", alias)
+	}
 	orig := sharedEngineVolPath
 	sharedEngineVolPath = func(map[string]string) string { return dir }
 	t.Cleanup(func() { sharedEngineVolPath = orig })

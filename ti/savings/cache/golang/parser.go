@@ -115,13 +115,17 @@ func findReportFiles(workspace string, envs map[string]string) []string {
 	// /tmp/engine — skipped.
 	if eng := sharedEngineVolPath(envs); eng != "" {
 		cleanEng := filepath.Clean(eng)
-		scoped := filepath.Join(cleanEng, "harness", executionScopeWithEnvs(envs), "go-cache-report.json")
+		scope := executionScopeWithEnvs(envs)
+		scoped := filepath.Join(cleanEng, "harness", scope, "go-cache-report.json")
 		add(scoped)
-		add(filepath.Join(cleanEng, "go-cache-report.json"))
-		// Historical writers used "unknown" when no execution id was set.
-		if _, err := os.Stat(scoped); err != nil {
-			add(filepath.Join(cleanEng, "harness", "unknown", "go-cache-report.json"))
+		// Legacy flat path (pre-scoped writers). Shared across executions, so
+		// only consult it when this run itself has no execution id (scope
+		// "unknown") — otherwise a concurrent stage could steal the report.
+		if scope == "unknown" {
+			add(filepath.Join(cleanEng, "go-cache-report.json"))
 		}
+		// harness/unknown/ is already the scoped path when scope=="unknown";
+		// never fall back to it for a known execution id.
 	}
 	if tmpPath := envValue(envs, "HARNESS_TMP_PATH"); tmpPath != "" {
 		isolated := isolateSharedTmpWithEnvs(tmpPath, envs)
@@ -130,10 +134,6 @@ func findReportFiles(workspace string, envs map[string]string) []string {
 		if isolated != filepath.Clean(tmpPath) {
 			_ = os.Remove(filepath.Join(filepath.Clean(tmpPath), "go-cache-report.json"))
 			_ = os.Remove(filepath.Join(filepath.Clean(tmpPath), "harness-go-cache-report.json"))
-			// Fallback only to this execution's "unknown" scope — never sibling ids.
-			if _, err := os.Stat(isolatedReport); err != nil {
-				add(filepath.Join(filepath.Clean(tmpPath), "harness", "unknown", "go-cache-report.json"))
-			}
 		}
 	}
 	if workspace != "" {

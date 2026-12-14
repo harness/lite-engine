@@ -109,3 +109,48 @@ func assertCLIMount(t *testing.T, mounts []mount.Mount, source, target string) {
 	}
 	t.Fatalf("mount from %q to %q not found in %#v", source, target, mounts)
 }
+
+func TestIsBuildCacheStep(t *testing.T) {
+	if isBuildCacheStep(nil) {
+		t.Fatal("nil step must not match")
+	}
+	if !isBuildCacheStep(&spec.Step{Name: buildCacheStepName}) {
+		t.Fatal("Name match failed")
+	}
+	if !isBuildCacheStep(&spec.Step{ID: buildCacheStepName}) {
+		t.Fatal("ID match failed")
+	}
+	if !isBuildCacheStep(&spec.Step{ID: "stage_" + buildCacheStepName}) {
+		t.Fatal("suffix match failed")
+	}
+	// Contains-only IDs must not match (AICR: overbroad dual-attach).
+	if isBuildCacheStep(&spec.Step{ID: "my-" + buildCacheStepName + "-helper"}) {
+		t.Fatal("Contains-only ID must not match")
+	}
+	if isBuildCacheStep(&spec.Step{Name: "run", ID: "run"}) {
+		t.Fatal("unrelated step matched")
+	}
+}
+
+func TestToNetConfig_BuildCacheDualAttach(t *testing.T) {
+	pc := &spec.PipelineConfig{}
+	pc.Network.ID = "stage-net"
+
+	// User network override on a normal step → empty endpoints.
+	cfg := toNetConfig(pc, &spec.Step{Name: "run", Network: "host", PortBindings: map[string]string{"8080": "80"}})
+	if cfg == nil || len(cfg.EndpointsConfig) != 0 {
+		t.Fatalf("PortBindings must not bypass network override for non-cache steps: %#v", cfg)
+	}
+
+	// Exact build-cache step with Network=nat still attaches to stage network.
+	cfg = toNetConfig(pc, &spec.Step{Name: buildCacheStepName, Network: "nat"})
+	if cfg == nil || cfg.EndpointsConfig["stage-net"] == nil {
+		t.Fatalf("build-cache must dual-attach to stage network: %#v", cfg)
+	}
+
+	// Suffix form used by ci-manager generated IDs.
+	cfg = toNetConfig(pc, &spec.Step{ID: "abc_" + buildCacheStepName, Network: "nat"})
+	if cfg == nil || cfg.EndpointsConfig["stage-net"] == nil {
+		t.Fatalf("suffix build-cache must dual-attach: %#v", cfg)
+	}
+}
