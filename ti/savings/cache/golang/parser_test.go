@@ -199,8 +199,12 @@ func TestDefaultSharedEngineVolPath(t *testing.T) {
 // path remains readable for older cache-proxy builds.
 func TestParseSavings_SharedEngineVolFindsReport(t *testing.T) {
 	t.Setenv("HARNESS_TMP_PATH", "")
-	t.Setenv("HARNESS_EXECUTION_ID", "")
 	t.Setenv(envGoReportPath, "")
+	// Flat shared-engine path is only consulted when scope is "unknown".
+	// Clear every scope env — CI runners often inject STAGE_ID/BUILD_ID.
+	t.Setenv("HARNESS_EXECUTION_ID", "")
+	t.Setenv("HARNESS_STAGE_ID", "")
+	t.Setenv("HARNESS_BUILD_ID", "")
 
 	engine := t.TempDir()
 	orig := sharedEngineVolPath
