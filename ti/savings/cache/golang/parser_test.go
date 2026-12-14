@@ -318,6 +318,74 @@ func TestFindReportFiles_EngineScopedAndFlat(t *testing.T) {
 	}
 }
 
+func TestFindReportFiles_IgnoresSiblingExecutionScopes(t *testing.T) {
+	t.Setenv("HARNESS_TMP_PATH", "")
+	t.Setenv(envGoReportPath, "")
+	engine := t.TempDir()
+	orig := sharedEngineVolPath
+	sharedEngineVolPath = func(map[string]string) string { return engine }
+	t.Cleanup(func() { sharedEngineVolPath = orig })
+
+	mine := filepath.Join(engine, "harness", "exec-mine", "go-cache-report.json")
+	sibling := filepath.Join(engine, "harness", "exec-sibling", "go-cache-report.json")
+	for _, p := range []string{mine, sibling} {
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(`{"version":1,"gets":1,"hits":1}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	files := findReportFiles("", map[string]string{"HARNESS_EXECUTION_ID": "exec-mine"})
+	for _, f := range files {
+		if filepath.Clean(f) == filepath.Clean(sibling) {
+			t.Fatalf("sibling execution report must not be picked up: %v", files)
+		}
+	}
+	state, reports, _, err := ParseSavings(t.TempDir(), logrus.New(), map[string]string{
+		"HARNESS_EXECUTION_ID": "exec-mine",
+	})
+	if err != nil {
+		t.Fatalf("ParseSavings: %v", err)
+	}
+	if state != types.OPTIMIZED || len(reports) != 1 {
+		t.Fatalf("state=%s reports=%d", state, len(reports))
+	}
+	if _, err := os.Stat(sibling); err != nil {
+		t.Fatalf("sibling report must remain on disk, err=%v", err)
+	}
+	if _, err := os.Stat(mine); !os.IsNotExist(err) {
+		t.Fatalf("own report should be removed after parse, err=%v", err)
+	}
+}
+
+func TestFindReportFiles_UnknownFallbackOnlyWhenScopedMissing(t *testing.T) {
+	t.Setenv("HARNESS_TMP_PATH", "")
+	t.Setenv(envGoReportPath, "")
+	engine := t.TempDir()
+	orig := sharedEngineVolPath
+	sharedEngineVolPath = func(map[string]string) string { return engine }
+	t.Cleanup(func() { sharedEngineVolPath = orig })
+
+	unknown := filepath.Join(engine, "harness", "unknown", "go-cache-report.json")
+	if err := os.MkdirAll(filepath.Dir(unknown), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(unknown, []byte(`{"version":1}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	files := findReportFiles("", map[string]string{"HARNESS_EXECUTION_ID": "exec-missing"})
+	found := false
+	for _, f := range files {
+		if filepath.Clean(f) == filepath.Clean(unknown) {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected unknown fallback when scoped path missing, got %v", files)
+	}
+}
+
 func TestParseSavings_FullRunWhenNoHits(t *testing.T) {
 	workspace := t.TempDir()
 	reportPath := filepath.Join(workspace, ".harness", "go-cache-report.json")

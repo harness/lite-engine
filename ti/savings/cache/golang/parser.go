@@ -110,30 +110,29 @@ func findReportFiles(workspace string, envs map[string]string) []string {
 	// Prefer the LE shared engine volume (mounted into containerized steps on
 	// hosted/VM/local Docker). Writers nest under harness/<scope>/ so concurrent
 	// stages do not clobber each other; keep the legacy flat path for older
-	// go-cache-proxy builds. K8s has no /tmp/engine — skipped.
+	// go-cache-proxy builds. Never glob harness/*/ — that would parse/remove
+	// sibling executions' reports on a shared /tmp/engine. K8s has no
+	// /tmp/engine — skipped.
 	if eng := sharedEngineVolPath(envs); eng != "" {
 		cleanEng := filepath.Clean(eng)
-		add(filepath.Join(cleanEng, "harness", executionScopeWithEnvs(envs), "go-cache-report.json"))
+		scoped := filepath.Join(cleanEng, "harness", executionScopeWithEnvs(envs), "go-cache-report.json")
+		add(scoped)
 		add(filepath.Join(cleanEng, "go-cache-report.json"))
-		if matches, err := zglob.Glob(filepath.Join(cleanEng, "harness", "*", "go-cache-report.json")); err == nil {
-			for _, m := range matches {
-				add(m)
-			}
+		// Historical writers used "unknown" when no execution id was set.
+		if _, err := os.Stat(scoped); err != nil {
+			add(filepath.Join(cleanEng, "harness", "unknown", "go-cache-report.json"))
 		}
 	}
 	if tmpPath := envValue(envs, "HARNESS_TMP_PATH"); tmpPath != "" {
 		isolated := isolateSharedTmpWithEnvs(tmpPath, envs)
-		add(filepath.Join(isolated, "go-cache-report.json"))
+		isolatedReport := filepath.Join(isolated, "go-cache-report.json")
+		add(isolatedReport)
 		if isolated != filepath.Clean(tmpPath) {
 			_ = os.Remove(filepath.Join(filepath.Clean(tmpPath), "go-cache-report.json"))
 			_ = os.Remove(filepath.Join(filepath.Clean(tmpPath), "harness-go-cache-report.json"))
-			// Also pick up reports written under harness/<scope>/ when the
-			// writer used a different fallback scope (historical pid-* vs
-			// unknown) or a sibling execution id still on disk.
-			if matches, err := zglob.Glob(filepath.Join(filepath.Clean(tmpPath), "harness", "*", "go-cache-report.json")); err == nil {
-				for _, m := range matches {
-					add(m)
-				}
+			// Fallback only to this execution's "unknown" scope — never sibling ids.
+			if _, err := os.Stat(isolatedReport); err != nil {
+				add(filepath.Join(filepath.Clean(tmpPath), "harness", "unknown", "go-cache-report.json"))
 			}
 		}
 	}
