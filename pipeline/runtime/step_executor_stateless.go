@@ -79,16 +79,11 @@ func (e *StepExecutorStateless) executeStep( //nolint:gocritic
 	map[string]string, []byte, []*api.OutputV2, *types.TelemetryData, string, error) {
 	// Host-only BI: allocate a stage port when the caller has not already set
 	// CACHE_SERVICE_HTTPS_BIND (Unified runner applies transaction-scoped ports itself).
-	if pipeline.IsBIHostMode(r.Envs) {
-		if r.Envs == nil || r.Envs["CACHE_SERVICE_HTTPS_BIND"] == "" {
-			biHost := pipeline.GetState().BIHost()
-			port, err := biHost.AllocatePort()
-			if err != nil {
-				return nil, nil, nil, nil, nil, nil, "", err
-			}
-			r.Envs = pipeline.ApplyBIHostEnvs(r.Envs, port)
-		}
+	envs, biErr := pipeline.ApplyStatelessBIHostEnvs(r.Envs, pipeline.GetState().BIHost())
+	if biErr != nil {
+		return nil, nil, nil, nil, nil, nil, "", biErr
 	}
+	r.Envs = envs
 
 	runFunc := func(ctx context.Context, step *spec.Step, output io.Writer, isDrone bool, isHosted bool) (*runtime.State, error) {
 		return engine.RunStep(ctx, engine.Opts{Opts: docker.Opts{DockerClient: dockerClient}}, step, output, cfg, isDrone, isHosted)

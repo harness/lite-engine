@@ -66,4 +66,84 @@ func TestBIHostCleanupKillsProcessAndResetsPort(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("tracked process was not killed by Cleanup")
 	}
+
+	// Idempotent: second Cleanup must keep port cleared and not panic.
+	bi.Cleanup()
+	assert.Equal(t, 0, bi.Port())
+}
+
+func TestBIHostTrackProcessNilAndApplyEnvsEdges(t *testing.T) {
+	var bi BIHostState
+	bi.TrackProcess(nil)
+	assert.Equal(t, 0, bi.Port())
+
+	env := ApplyBIHostEnvs(nil, 0)
+	assert.Empty(t, env[envCacheProxyEndpoint])
+
+	existing := map[string]string{"KEEP": "1"}
+	out := ApplyBIHostEnvs(existing, 12345)
+	assert.Equal(t, "1", out["KEEP"])
+	assert.Equal(t, "http://localhost:12345", out[envCacheProxyEndpoint])
+	assert.Equal(t, "http://localhost:12345", out[envCacheServiceEndpoint])
+	assert.Equal(t, ":12345", out[envCacheServiceHTTPSBind])
+	assert.Equal(t, "12345", out[envBuildCachePort])
+}
+
+func TestStateBIHostSingleton(t *testing.T) {
+	st := GetState()
+	a := st.BIHost()
+	b := st.BIHost()
+	require.NotNil(t, a)
+	assert.Same(t, a, b)
+	a.Cleanup()
+	assert.Equal(t, 0, a.Port())
+}
+
+func TestApplyStageBIHostEnvs(t *testing.T) {
+	var bi BIHostState
+	env, err := ApplyStageBIHostEnvs(nil, &bi)
+	require.NoError(t, err)
+	assert.Nil(t, env)
+
+	env, err = ApplyStageBIHostEnvs(map[string]string{HARNESS_BI_HOST_MODE: "true"}, &bi)
+	require.NoError(t, err)
+	require.Greater(t, bi.Port(), 0)
+	assert.Equal(t, "http://localhost:"+strconv.Itoa(bi.Port()), env[envCacheProxyEndpoint])
+
+	// Existing port is reused and applied even without host mode on this call.
+	env2, err := ApplyStageBIHostEnvs(map[string]string{}, &bi)
+	require.NoError(t, err)
+	assert.Equal(t, env[envCacheProxyEndpoint], env2[envCacheProxyEndpoint])
+}
+
+func TestApplyStatelessBIHostEnvs(t *testing.T) {
+	var bi BIHostState
+	env, err := ApplyStatelessBIHostEnvs(map[string]string{"X": "1"}, &bi)
+	require.NoError(t, err)
+	assert.Equal(t, "1", env["X"])
+	assert.Equal(t, 0, bi.Port())
+
+	preset := map[string]string{
+		HARNESS_BI_HOST_MODE:     "true",
+		envCacheServiceHTTPSBind: ":9999",
+	}
+	env, err = ApplyStatelessBIHostEnvs(preset, &bi)
+	require.NoError(t, err)
+	assert.Equal(t, ":9999", env[envCacheServiceHTTPSBind])
+	assert.Equal(t, 0, bi.Port())
+
+	env, err = ApplyStatelessBIHostEnvs(map[string]string{HARNESS_BI_HOST_MODE: "true"}, &bi)
+	require.NoError(t, err)
+	require.Greater(t, bi.Port(), 0)
+	assert.Equal(t, ":"+strconv.Itoa(bi.Port()), env[envCacheServiceHTTPSBind])
+
+	env, err = ApplyStatelessBIHostEnvs(nil, nil)
+	require.NoError(t, err)
+	assert.Nil(t, env)
+}
+
+func TestShouldDetachReturnEarlyForBI(t *testing.T) {
+	assert.False(t, ShouldDetachReturnEarlyForBI(true, nil))
+	assert.False(t, ShouldDetachReturnEarlyForBI(false, map[string]string{HARNESS_BI_HOST_MODE: "true"}))
+	assert.True(t, ShouldDetachReturnEarlyForBI(true, map[string]string{HARNESS_BI_HOST_MODE: "true"}))
 }

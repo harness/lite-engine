@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -718,6 +719,31 @@ func TestStartStepWithStatusUpdate_SendsGitCloneMetadata(t *testing.T) {
 	case <-time.After(30 * time.Second):
 		t.Fatal("timed out waiting for the step-status POST")
 	}
+}
+
+func TestStepExecutorStateless_AppliesBIHostEnvs(t *testing.T) {
+	if goruntime.GOOS == "windows" {
+		t.Skip("unix host entrypoint")
+	}
+	pipeline.GetState().BIHost().Cleanup()
+	t.Cleanup(func() { pipeline.GetState().BIHost().Cleanup() })
+
+	disableDocker := false
+	cfg := &spec.PipelineConfig{EnableDockerSetup: &disableDocker, Envs: map[string]string{}}
+	req := &api.StartStepRequest{
+		ID: "bi-stateless", Name: "bi", Kind: api.Run, LogKey: "bi-stateless",
+		WorkingDir: t.TempDir(),
+		Envs:       map[string]string{pipeline.HARNESS_BI_HOST_MODE: "true"},
+		Run: api.RunConfig{
+			Entrypoint: []string{"/bin/sh", "-c"},
+			Command:    []string{"exit 0"},
+		},
+	}
+	_, err := NewStepExecutorStateless().Run(context.Background(), req, cfg, nil, logstream.NopWriter())
+	require.NoError(t, err)
+	require.Greater(t, pipeline.GetState().BIHost().Port(), 0)
+	assert.Contains(t, req.Envs["HARNESS_CACHE_PROXY_ENDPOINT"], "localhost:")
+	assert.NotEmpty(t, req.Envs["CACHE_SERVICE_HTTPS_BIND"])
 }
 
 // Stateless Run (runner local-exec path) builds the response synchronously;

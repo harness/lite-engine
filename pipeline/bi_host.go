@@ -98,3 +98,45 @@ func IsBIHostMode(env map[string]string) bool {
 	v := env[HARNESS_BI_HOST_MODE]
 	return v == "true" || v == "TRUE"
 }
+
+// ApplyStageBIHostEnvs allocates a stage BI port when host mode is enabled and
+// merges proxy endpoint envs. Used by the LE HTTP start-step handler.
+func ApplyStageBIHostEnvs(env map[string]string, bi *BIHostState) (map[string]string, error) {
+	if bi == nil {
+		bi = &BIHostState{}
+	}
+	if IsBIHostMode(env) {
+		if _, err := bi.AllocatePort(); err != nil {
+			return env, err
+		}
+	}
+	if port := bi.Port(); port != 0 {
+		return ApplyBIHostEnvs(env, port), nil
+	}
+	return env, nil
+}
+
+// ApplyStatelessBIHostEnvs allocates a stage port for host-mode steps that do not
+// already carry CACHE_SERVICE_HTTPS_BIND (Unified runner publishes that itself).
+func ApplyStatelessBIHostEnvs(env map[string]string, bi *BIHostState) (map[string]string, error) {
+	if !IsBIHostMode(env) {
+		return env, nil
+	}
+	if env != nil && env[envCacheServiceHTTPSBind] != "" {
+		return env, nil
+	}
+	if bi == nil {
+		bi = &BIHostState{}
+	}
+	port, err := bi.AllocatePort()
+	if err != nil {
+		return env, err
+	}
+	return ApplyBIHostEnvs(env, port), nil
+}
+
+// ShouldDetachReturnEarlyForBI is true for long-lived host-only BI daemons so
+// Stateless executors do not block waiting on the cache-proxy process.
+func ShouldDetachReturnEarlyForBI(detach bool, env map[string]string) bool {
+	return detach && IsBIHostMode(env)
+}

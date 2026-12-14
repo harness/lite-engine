@@ -68,7 +68,7 @@ func Run(ctx context.Context, step *spec.Step, output io.Writer) (*pruntime.Stat
 	// launched so Stateless executors (Unified local runner) do not block.
 	// Other detach host steps keep the wait/abort path so logs stay open and
 	// cancel/timeout still reap the child.
-	if step.Detach && pipeline.IsBIHostMode(step.Envs) {
+	if pipeline.ShouldDetachReturnEarlyForBI(step.Detach, step.Envs) {
 		return &pruntime.State{Exited: false}, nil
 	}
 
