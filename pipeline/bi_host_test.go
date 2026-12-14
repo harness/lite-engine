@@ -117,25 +117,28 @@ func TestApplyStageBIHostEnvs(t *testing.T) {
 }
 
 func TestApplyStatelessBIHostEnvs(t *testing.T) {
-	var bi BIHostState
-	env, err := ApplyStatelessBIHostEnvs(map[string]string{"X": "1"}, &bi)
+	env, err := ApplyStatelessBIHostEnvs(map[string]string{"X": "1"}, nil)
 	require.NoError(t, err)
 	assert.Equal(t, "1", env["X"])
-	assert.Equal(t, 0, bi.Port())
 
 	preset := map[string]string{
 		HARNESS_BI_HOST_MODE:     "true",
 		envCacheServiceHTTPSBind: ":9999",
 	}
-	env, err = ApplyStatelessBIHostEnvs(preset, &bi)
+	env, err = ApplyStatelessBIHostEnvs(preset, nil)
 	require.NoError(t, err)
 	assert.Equal(t, ":9999", env[envCacheServiceHTTPSBind])
-	assert.Equal(t, 0, bi.Port())
+	assert.Equal(t, ":9999", preset[envCacheServiceHTTPSBind], "preset map must not be mutated when bind already set")
 
-	env, err = ApplyStatelessBIHostEnvs(map[string]string{HARNESS_BI_HOST_MODE: "true"}, &bi)
+	orig := map[string]string{HARNESS_BI_HOST_MODE: "true"}
+	env, err = ApplyStatelessBIHostEnvs(orig, nil)
 	require.NoError(t, err)
-	require.Greater(t, bi.Port(), 0)
-	assert.Equal(t, ":"+strconv.Itoa(bi.Port()), env[envCacheServiceHTTPSBind])
+	assert.NotEmpty(t, env[envCacheServiceHTTPSBind])
+	assert.Empty(t, orig[envCacheServiceHTTPSBind], "caller env must not be mutated in place")
+
+	env2, err := ApplyStatelessBIHostEnvs(map[string]string{HARNESS_BI_HOST_MODE: "true"}, nil)
+	require.NoError(t, err)
+	assert.NotEqual(t, env[envCacheServiceHTTPSBind], env2[envCacheServiceHTTPSBind], "each Stateless call allocates its own port")
 
 	env, err = ApplyStatelessBIHostEnvs(nil, nil)
 	require.NoError(t, err)

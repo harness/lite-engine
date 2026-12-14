@@ -741,9 +741,10 @@ func TestStepExecutorStateless_AppliesBIHostEnvs(t *testing.T) {
 	}
 	_, err := NewStepExecutorStateless().Run(context.Background(), req, cfg, nil, logstream.NopWriter())
 	require.NoError(t, err)
-	require.Greater(t, pipeline.GetState().BIHost().Port(), 0)
 	assert.Contains(t, req.Envs["HARNESS_CACHE_PROXY_ENDPOINT"], "localhost:")
 	assert.NotEmpty(t, req.Envs["CACHE_SERVICE_HTTPS_BIND"])
+	// Stateless must not touch the process-global BI singleton.
+	assert.Equal(t, 0, pipeline.GetState().BIHost().Port())
 }
 
 // Stateless Run (runner local-exec path) builds the response synchronously;

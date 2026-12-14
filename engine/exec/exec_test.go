@@ -38,8 +38,28 @@ func TestRun_BIHostDetachReturnsEarlyAndTracksProcess(t *testing.T) {
 	assert.False(t, state.Exited)
 
 	pipeline.GetState().BIHost().Cleanup()
-	// Give the killed sleep a moment; best-effort check that tracking happened.
 	time.Sleep(50 * time.Millisecond)
+}
+
+func TestRun_NonDetachBIHostStillWaitsAndDoesNotTrack(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("true entrypoint is unix-oriented")
+	}
+	pipeline.GetState().BIHost().Cleanup()
+	t.Cleanup(func() { pipeline.GetState().BIHost().Cleanup() })
+
+	state, err := Run(context.Background(), &spec.Step{
+		ID:         "bi-run",
+		Name:       "bi-run",
+		Detach:     false,
+		Entrypoint: []string{"true"},
+		Envs:       map[string]string{pipeline.HARNESS_BI_HOST_MODE: "true"},
+	}, io.Discard)
+	require.NoError(t, err)
+	require.NotNil(t, state)
+	assert.True(t, state.Exited)
+	// Non-detached BI steps must not be registered for destroy Kill.
+	pipeline.GetState().BIHost().Cleanup()
 }
 
 func TestRun_NonBIDetachStillWaits(t *testing.T) {

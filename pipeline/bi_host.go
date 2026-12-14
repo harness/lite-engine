@@ -73,11 +73,21 @@ func (b *BIHostState) Cleanup() {
 	b.port = 0
 }
 
-// ApplyBIHostEnvs merges allocated port endpoints into env. Creates the map if nil.
-func ApplyBIHostEnvs(env map[string]string, port int) map[string]string {
+// copyEnvs returns a shallow copy so callers' maps are not mutated in place.
+func copyEnvs(env map[string]string) map[string]string {
 	if env == nil {
-		env = make(map[string]string)
+		return make(map[string]string)
 	}
+	out := make(map[string]string, len(env))
+	for k, v := range env {
+		out[k] = v
+	}
+	return out
+}
+
+// ApplyBIHostEnvs merges allocated port endpoints into a copy of env.
+func ApplyBIHostEnvs(env map[string]string, port int) map[string]string {
+	env = copyEnvs(env)
 	if port <= 0 {
 		return env
 	}
@@ -116,19 +126,19 @@ func ApplyStageBIHostEnvs(env map[string]string, bi *BIHostState) (map[string]st
 	return env, nil
 }
 
-// ApplyStatelessBIHostEnvs allocates a stage port for host-mode steps that do not
-// already carry CACHE_SERVICE_HTTPS_BIND (Unified runner publishes that itself).
-func ApplyStatelessBIHostEnvs(env map[string]string, bi *BIHostState) (map[string]string, error) {
+// ApplyStatelessBIHostEnvs allocates a per-call port for host-mode steps that do
+// not already carry CACHE_SERVICE_HTTPS_BIND (Unified runner publishes that
+// itself). Always uses a local BIHostState — never the process-global stage
+// singleton — because Stateless executions have no destroy/Cleanup lifecycle.
+func ApplyStatelessBIHostEnvs(env map[string]string, _ *BIHostState) (map[string]string, error) {
 	if !IsBIHostMode(env) {
 		return env, nil
 	}
 	if env != nil && env[envCacheServiceHTTPSBind] != "" {
 		return env, nil
 	}
-	if bi == nil {
-		bi = &BIHostState{}
-	}
-	port, err := bi.AllocatePort()
+	var local BIHostState
+	port, err := local.AllocatePort()
 	if err != nil {
 		return env, err
 	}

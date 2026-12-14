@@ -59,16 +59,20 @@ func Run(ctx context.Context, step *spec.Step, output io.Writer) (*pruntime.Stat
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
-	if pipeline.IsBIHostMode(step.Envs) {
-		pipeline.GetState().BIHost().TrackProcess(cmd.Process)
-	}
 	logrus.WithContext(ctx).Infoln(fmt.Sprintf("Started command on host for step %s %s [PID: %d]", step.ID, step.Name, cmd.Process.Pid))
 
-	// Host-only BI cache-proxy is a long-lived detached daemon. Return once
-	// launched so Stateless executors (Unified local runner) do not block.
+	// Host-only BI cache-proxy is a long-lived detached daemon. Track + return
+	// once launched so Stateless executors (Unified local runner) do not block.
+	// Only the detached daemon is tracked (not every BI-mode step) so Cleanup
+	// never Kill()s a reused PID from an already-exited process. A background
+	// Wait reaps the child to avoid zombies; destroy still Kill()s if needed.
 	// Other detach host steps keep the wait/abort path so logs stay open and
 	// cancel/timeout still reap the child.
 	if pipeline.ShouldDetachReturnEarlyForBI(step.Detach, step.Envs) {
+		pipeline.GetState().BIHost().TrackProcess(cmd.Process)
+		safego.WithContext(ctx, "wait_bi_detach", func(ctx context.Context) {
+			_ = cmd.Wait()
+		})
 		return &pruntime.State{Exited: false}, nil
 	}
 

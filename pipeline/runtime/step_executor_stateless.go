@@ -77,9 +77,11 @@ func (e *StepExecutorStateless) executeStep( //nolint:gocritic
 	writer logstream.Writer,
 ) (*runtime.State, map[string]string,
 	map[string]string, []byte, []*api.OutputV2, *types.TelemetryData, string, error) {
-	// Host-only BI: allocate a stage port when the caller has not already set
-	// CACHE_SERVICE_HTTPS_BIND (Unified runner applies transaction-scoped ports itself).
-	envs, biErr := pipeline.ApplyStatelessBIHostEnvs(r.Envs, pipeline.GetState().BIHost())
+	// Host-only BI: allocate a per-execution port when the caller has not already
+	// set CACHE_SERVICE_HTTPS_BIND (Unified runner applies stage-scoped ports).
+	// Pass nil so ApplyStatelessBIHostEnvs uses a local BIHostState — Stateless
+	// requests share no process-global port and have no destroy Cleanup.
+	envs, biErr := pipeline.ApplyStatelessBIHostEnvs(r.Envs, nil)
 	if biErr != nil {
 		return nil, nil, nil, nil, nil, nil, "", biErr
 	}
