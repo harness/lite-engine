@@ -231,11 +231,26 @@ func appendWorkloadIdentityMount(config *container.HostConfig, step *spec.Step) 
 	})
 }
 
+// isBuildCacheStep matches the BI cache-proxy step exactly (Name/ID or the
+// common "<prefix>_harness-build-cache" form). Do not use Contains or treat
+// arbitrary PortBindings as an exception — that would dual-attach unrelated
+// steps (including network modes like host/none that cannot take endpoints).
+func isBuildCacheStep(proc *spec.Step) bool {
+	if proc == nil {
+		return false
+	}
+	return proc.Name == buildCacheStepName || proc.ID == buildCacheStepName ||
+		strings.HasSuffix(proc.ID, "_"+buildCacheStepName)
+}
+
 // helper function returns the container network configuration.
 func toNetConfig(pipelineConfig *spec.PipelineConfig, proc *spec.Step) *network.NetworkingConfig {
 	// if the user overrides the default network we do not
 	// attach to the user-defined network.
-	if proc.Network != "" && proc.Name != buildCacheStepName {
+	// Exception: Build Intelligence cache-proxy may set Network=nat on Windows
+	// so HostPort publish works, while still needing the stage network +
+	// harnesscache alias for container Run steps.
+	if proc.Network != "" && !isBuildCacheStep(proc) {
 		return &network.NetworkingConfig{}
 	}
 	endpoints := map[string]*network.EndpointSettings{}
