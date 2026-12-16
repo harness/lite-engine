@@ -121,7 +121,7 @@ func TestInvokeHcliEvaluateContextTimeout(t *testing.T) {
 	dir := t.TempDir()
 	script := "#!/bin/sh\nsleep 2\n"
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "harness"), []byte(script), 0755))
-	t.Setenv("PATH", dir)
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
 	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
 	defer cancel()

@@ -112,6 +112,9 @@ func TestResolveErrorsYAMLPathFallbacksAndErrors(t *testing.T) {
 	require.NoError(t, os.Remove(ymlPath))
 	_, err = ResolveErrorsYAMLPath(step, map[string]string{})
 	require.ErrorContains(t, err, "errors YAML file not found at default locations")
+}
+
+func TestGetEnvNilMap(t *testing.T) {
 	require.Empty(t, getEnv(nil, "unused"))
 }
 
