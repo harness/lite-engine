@@ -182,7 +182,10 @@ func ApplyBIHostEnvs(env map[string]string, port int) map[string]string {
 		return env
 	}
 	portStr := strconv.Itoa(port)
-	endpoint := "http://localhost:" + portStr
+	// Use 127.0.0.1 (not localhost): AllocatePort binds tcp 127.0.0.1:0, and on
+	// Windows "localhost" often resolves to ::1 first, so GOCACHEPROG GETs fail
+	// against an IPv4-only listener.
+	endpoint := "http://127.0.0.1:" + portStr
 	env[envCacheProxyEndpoint] = endpoint
 	env[envCacheServiceEndpoint] = endpoint
 	env[envCacheServiceHTTPSBind] = ":" + portStr
