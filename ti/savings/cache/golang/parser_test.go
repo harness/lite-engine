@@ -22,6 +22,16 @@ const (
 	envGoReportPath = "HARNESS_GO_CACHE_REPORT_PATH"
 )
 
+// clearHarnessScopeEnvs clears plan/stage/build scope env that CI injects
+// (e.g. HARNESS_STAGE_ID=Test from the droneLiteEngine "Test" stage). Left set,
+// those values compose into executionScope and break exec-only unit tests.
+func clearHarnessScopeEnvs(t *testing.T) {
+	t.Helper()
+	t.Setenv("HARNESS_EXECUTION_ID", "")
+	t.Setenv("HARNESS_STAGE_ID", "")
+	t.Setenv("HARNESS_BUILD_ID", "")
+}
+
 func TestParseSavings_Optimized(t *testing.T) {
 	workspace := t.TempDir()
 	reportPath := filepath.Join(workspace, ".harness", "go-cache-report.json")
@@ -81,6 +91,7 @@ func TestParseSavings_DisabledWhenMissing(t *testing.T) {
 }
 
 func TestIsolateSharedTmpForLocalInfra(t *testing.T) {
+	clearHarnessScopeEnvs(t)
 	t.Setenv("HARNESS_EXECUTION_ID", "exec-abc")
 	if got, want := isolateSharedTmp("/tmp/"), "/tmp/harness/exec-abc"; got != want {
 		t.Fatalf("isolateSharedTmp(/tmp/) = %q, want %q", got, want)
@@ -94,8 +105,8 @@ func TestIsolateSharedTmpForLocalInfra(t *testing.T) {
 // failure mode: go-cache-proxy writes under /tmp/harness/<exec>/ using step env,
 // while the lite-engine process itself does not have HARNESS_TMP_PATH set.
 func TestParseSavings_CloudVMStepEnvsFindsIsolatedReport(t *testing.T) {
+	clearHarnessScopeEnvs(t)
 	t.Setenv("HARNESS_TMP_PATH", "")
-	t.Setenv("HARNESS_EXECUTION_ID", "")
 	t.Setenv(envGoReportPath, "")
 	orig := sharedEngineVolPath
 	sharedEngineVolPath = func(map[string]string) string { return filepath.Join(t.TempDir(), "missing-engine") }
@@ -151,6 +162,7 @@ func TestParseSavings_CloudVMStepEnvsFindsIsolatedReport(t *testing.T) {
 }
 
 func TestIsolateSharedTmpWithEnvs_PrefersStepExecutionID(t *testing.T) {
+	clearHarnessScopeEnvs(t)
 	t.Setenv("HARNESS_EXECUTION_ID", "process-exec-id")
 	got := isolateSharedTmpWithEnvs("/tmp/", map[string]string{
 		"HARNESS_EXECUTION_ID": "step-exec-id",
@@ -175,6 +187,7 @@ func TestEnvValue_PrefersStepEnvs(t *testing.T) {
 }
 
 func TestDefaultSharedEngineVolPath(t *testing.T) {
+	clearHarnessScopeEnvs(t)
 	t.Setenv("HARNESS_WORKDIR", "")
 	got := defaultSharedEngineVolPath(nil)
 	if got != "/tmp/engine" && got != `C:\tmp\engine` && got != `\tmp\engine` {
@@ -267,6 +280,7 @@ func TestParseSavings_SharedEngineVolFindsReport(t *testing.T) {
 // TestParseSavings_SharedEngineVolScopedReport covers per-execution nesting
 // under engine/harness/<executionId>/go-cache-report.json.
 func TestParseSavings_SharedEngineVolScopedReport(t *testing.T) {
+	clearHarnessScopeEnvs(t)
 	t.Setenv("HARNESS_TMP_PATH", "")
 	t.Setenv(envGoReportPath, "")
 	t.Setenv("HARNESS_EXECUTION_ID", "exec-scoped")
@@ -345,6 +359,7 @@ func TestFindReportFiles_EngineScopedAndFlat(t *testing.T) {
 }
 
 func TestFindReportFiles_KnownScopeSkipsSharedFlat(t *testing.T) {
+	clearHarnessScopeEnvs(t)
 	t.Setenv("HARNESS_TMP_PATH", "")
 	t.Setenv(envGoReportPath, "")
 	engine := t.TempDir()
@@ -371,6 +386,7 @@ func TestFindReportFiles_KnownScopeSkipsSharedFlat(t *testing.T) {
 }
 
 func TestFindReportFiles_IgnoresSiblingExecutionScopes(t *testing.T) {
+	clearHarnessScopeEnvs(t)
 	t.Setenv("HARNESS_TMP_PATH", "")
 	t.Setenv(envGoReportPath, "")
 	engine := t.TempDir()

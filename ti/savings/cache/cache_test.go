@@ -52,8 +52,11 @@ func TestParseCacheSavings_NoMarkersNoReports_ReturnsError(t *testing.T) {
 // TestParseCacheSavings_GoReportViaStepEnvs ensures Cloud VM step envs are enough
 // to discover go-cache-report.json under /tmp/harness/<exec>/ without process env.
 func TestParseCacheSavings_GoReportViaStepEnvs(t *testing.T) {
+	// CI injects HARNESS_STAGE_ID (e.g. "Test"); clear so scope stays exec-only.
 	t.Setenv("HARNESS_TMP_PATH", "")
 	t.Setenv("HARNESS_EXECUTION_ID", "")
+	t.Setenv("HARNESS_STAGE_ID", "")
+	t.Setenv("HARNESS_BUILD_ID", "")
 	t.Setenv("HARNESS_GO_CACHE_REPORT_PATH", "")
 
 	execID := "ci18519-cache-parse-ut"
