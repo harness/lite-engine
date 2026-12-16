@@ -538,7 +538,8 @@ func TestExecutionScopeAndSanitize(t *testing.T) {
 	if sanitizePathElement("  ") != "" {
 		t.Fatal("expected blank sanitize to return empty")
 	}
-	// Parallel stages of one run must not share a scope.
+	// Parallel stages of one run must not share a scope — composite only, no
+	// exec-only fallback that siblings would also read/delete.
 	got := executionScopeWithEnvs(map[string]string{
 		"HARNESS_EXECUTION_ID": "exec-1",
 		"HARNESS_STAGE_ID":     "stage-a",
@@ -550,8 +551,8 @@ func TestExecutionScopeAndSanitize(t *testing.T) {
 		"HARNESS_EXECUTION_ID": "exec-1",
 		"HARNESS_STAGE_ID":     "stage-a",
 	})
-	if len(cands) < 2 || cands[0] != "exec-1_stage-a" || cands[1] != "exec-1" {
-		t.Fatalf("executionScopeCandidates = %v, want [exec-1_stage-a exec-1 …]", cands)
+	if len(cands) != 1 || cands[0] != "exec-1_stage-a" {
+		t.Fatalf("executionScopeCandidates = %v, want [exec-1_stage-a] only", cands)
 	}
 }
 

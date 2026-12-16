@@ -117,11 +117,10 @@ func findReportFiles(workspace string, envs map[string]string) []string {
 		add(explicit)
 	}
 	// Prefer the LE shared engine volume (mounted into containerized steps on
-	// hosted/VM/local Docker). Writers nest under harness/<scope>/. Scope is
-	// exec_stage when both IDs exist (parallel stages isolated); exec-only for
-	// older go-cache-proxy builds is still checked as a fallback. Never glob
-	// harness/*/ — that would parse/remove sibling executions' reports on a
-	// shared /tmp/engine. K8s has no /tmp/engine — skipped.
+	// hosted/VM/local Docker). Writers nest under harness/<scope>/. When both
+	// exec and stage IDs exist, only the composite scope is used — never
+	// exec-only/build-only fallbacks that parallel stages would share (and
+	// then delete after parse). Never glob harness/*/. K8s has no /tmp/engine.
 	if eng := sharedEngineVolPath(envs); eng != "" {
 		cleanEng := filepath.Clean(eng)
 		for _, scope := range executionScopeCandidates(envs) {
@@ -202,12 +201,17 @@ func executionScopeWithEnvs(envs map[string]string) string {
 	return cands[0]
 }
 
-// executionScopeCandidates returns preferred scopes first, then legacy
-// fallbacks (exec-only / stage-only / build) for older writers.
+// executionScopeCandidates returns the scopes to search for Go savings reports.
+// When both plan execution id and stage id are set, only the composite
+// exec_stage scope is returned — falling back to exec-only / build-only would
+// let parallel stages of one run parse and delete each other's reports.
 func executionScopeCandidates(envs map[string]string) []string {
 	execID := sanitizePathElement(envValue(envs, "HARNESS_EXECUTION_ID"))
 	stageID := sanitizePathElement(envValue(envs, "HARNESS_STAGE_ID"))
 	buildID := sanitizePathElement(envValue(envs, "HARNESS_BUILD_ID"))
+	if execID != "" && stageID != "" {
+		return []string{execID + "_" + stageID}
+	}
 	var out []string
 	seen := map[string]struct{}{}
 	add := func(s string) {
@@ -219,9 +223,6 @@ func executionScopeCandidates(envs map[string]string) []string {
 		}
 		seen[s] = struct{}{}
 		out = append(out, s)
-	}
-	if execID != "" && stageID != "" {
-		add(execID + "_" + stageID)
 	}
 	add(execID)
 	add(stageID)
