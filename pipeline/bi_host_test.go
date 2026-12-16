@@ -28,7 +28,7 @@ func TestAllocatePortAndApplyEnvs(t *testing.T) {
 	assert.Equal(t, port, port2)
 
 	env := ApplyBIHostEnvs(nil, port)
-	assert.Equal(t, "http://localhost:"+strconv.Itoa(port), env["HARNESS_CACHE_PROXY_ENDPOINT"])
+	assert.Equal(t, "http://127.0.0.1:"+strconv.Itoa(port), env["HARNESS_CACHE_PROXY_ENDPOINT"])
 	assert.Equal(t, ":"+strconv.Itoa(port), env["CACHE_SERVICE_HTTPS_BIND"])
 	assert.Equal(t, strconv.Itoa(port), env["HARNESS_BUILD_CACHE_PORT"])
 
@@ -84,8 +84,8 @@ func TestBIHostTrackProcessNilAndApplyEnvsEdges(t *testing.T) {
 	existing := map[string]string{"KEEP": "1"}
 	out := ApplyBIHostEnvs(existing, 12345)
 	assert.Equal(t, "1", out["KEEP"])
-	assert.Equal(t, "http://localhost:12345", out[envCacheProxyEndpoint])
-	assert.Equal(t, "http://localhost:12345", out[envCacheServiceEndpoint])
+	assert.Equal(t, "http://127.0.0.1:12345", out[envCacheProxyEndpoint])
+	assert.Equal(t, "http://127.0.0.1:12345", out[envCacheServiceEndpoint])
 	assert.Equal(t, ":12345", out[envCacheServiceHTTPSBind])
 	assert.Equal(t, "12345", out[envBuildCachePort])
 }
@@ -109,7 +109,7 @@ func TestApplyStageBIHostEnvs(t *testing.T) {
 	env, err = ApplyStageBIHostEnvs(map[string]string{HARNESS_BI_HOST_MODE: "true"}, &bi)
 	require.NoError(t, err)
 	require.Greater(t, bi.Port(), 0)
-	assert.Equal(t, "http://localhost:"+strconv.Itoa(bi.Port()), env[envCacheProxyEndpoint])
+	assert.Equal(t, "http://127.0.0.1:"+strconv.Itoa(bi.Port()), env[envCacheProxyEndpoint])
 
 	// Existing port is reused and applied even without host mode on this call.
 	env2, err := ApplyStageBIHostEnvs(map[string]string{}, &bi)
