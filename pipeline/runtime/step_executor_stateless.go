@@ -11,6 +11,8 @@ import (
 	"github.com/harness/lite-engine/api"
 	"github.com/harness/lite-engine/engine"
 	"github.com/harness/lite-engine/engine/docker"
+	errorcat "github.com/harness/lite-engine/engine/errors"
+	"github.com/harness/lite-engine/engine/logutil"
 	"github.com/harness/lite-engine/engine/spec"
 	"github.com/harness/lite-engine/errors"
 	"github.com/harness/lite-engine/logstream"
@@ -66,7 +68,32 @@ func (e *StepExecutorStateless) Run(
 	}
 
 	pollResponse := convertStatus(e.stepStatus)
-	return convertPollResponse(pollResponse, r.Envs), nil
+	errorDetails := pollResponse.ErrorDetails
+	if errorDetails == nil && (pollResponse.Error != "" || (state != nil && state.ExitCode != 0)) {
+		exitCode := 1
+		if state != nil {
+			exitCode = state.ExitCode
+		}
+		errorDetails = errorcat.CategorizeErrorWithTimeout(r, exitCode, cfg.Envs)
+	}
+	logutil.CleanupLogFiles(r.ID)
+
+	if errorDetails != nil {
+		logrus.WithContext(ctx).WithFields(logrus.Fields{
+			"step_id":                r.ID,
+			"failure_type":           errorDetails.FailureType,
+			"failure_subtype":        errorDetails.FailureSubType,
+			"message":                errorDetails.Message,
+			"matched_rule":           errorDetails.MatchedRule,
+			"source":                 errorDetails.Source,
+			"evaluation_duration_ms": errorDetails.EvaluationDurationMs,
+			"stdout_size_bytes":      errorDetails.StdoutSizeBytes,
+			"stderr_size_bytes":      errorDetails.StderrSizeBytes,
+			"rule_count":             errorDetails.RuleCount,
+			"timed_out":              errorDetails.TimedOut,
+		}).Infoln("Custom error categorization result")
+	}
+	return convertPollResponseWithErrorDetails(pollResponse, r.Envs, errorDetails), nil
 }
 
 func (e *StepExecutorStateless) executeStep( //nolint:gocritic

@@ -94,6 +94,11 @@ func categorizeError(ctx context.Context, step *api.StartStepRequest, exitCode i
 		return nil
 	}
 
+	logrus.WithFields(logrus.Fields{
+		"step_id":   step.ID,
+		"yaml_path": yamlPath,
+	}).Infoln("Resolved errors YAML for categorization")
+
 	if err := logutil.EnsureCacheDirectory(); err != nil {
 		logrus.WithFields(logrus.Fields{
 			"step_id": step.ID,
@@ -113,7 +118,7 @@ func categorizeError(ctx context.Context, step *api.StartStepRequest, exitCode i
 		logrus.WithFields(logrus.Fields{
 			"step_id": step.ID,
 			"error":   err.Error(),
-		}).Warnln("Error categorization failed: hcli error")
+		}).Warnln("Error categorization failed: Harness CLI error")
 		return nil
 	}
 
