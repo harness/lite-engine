@@ -31,14 +31,46 @@ func TestRun_BIHostDetachReturnsEarlyAndTracksProcess(t *testing.T) {
 		Name:       "bi",
 		Detach:     true,
 		Entrypoint: []string{"sleep", "30"},
-		Envs:       map[string]string{pipeline.HARNESS_BI_HOST_MODE: "true"},
+		Envs: map[string]string{
+			pipeline.HARNESS_BI_HOST_MODE: "true",
+			pipeline.HARNESS_BI_STAGE_KEY: "stage-exec-ut",
+		},
 	}, &buf)
 	require.NoError(t, err)
 	require.NotNil(t, state)
 	assert.False(t, state.Exited)
 
-	pipeline.GetState().BIHost().Cleanup()
+	pipeline.GetState().BIHost().CleanupKey("stage-exec-ut")
 	time.Sleep(50 * time.Millisecond)
+}
+
+// Detached BI daemon that exits quickly must be untracked after Wait so a later
+// CleanupKey cannot Kill a reused PID.
+func TestRun_BIHostDetachUntracksAfterWait(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("true entrypoint is unix-oriented")
+	}
+	pipeline.GetState().BIHost().Cleanup()
+	t.Cleanup(func() { pipeline.GetState().BIHost().Cleanup() })
+
+	state, err := Run(context.Background(), &spec.Step{
+		ID:         "bi-cache-exit",
+		Name:       "bi",
+		Detach:     true,
+		Entrypoint: []string{"true"},
+		Envs: map[string]string{
+			pipeline.HARNESS_BI_HOST_MODE: "true",
+			pipeline.HARNESS_BI_STAGE_KEY: "stage-untrack-ut",
+		},
+	}, io.Discard)
+	require.NoError(t, err)
+	require.NotNil(t, state)
+	assert.False(t, state.Exited)
+
+	// Allow background Wait + UntrackProcessForKey to finish, then CleanupKey
+	// must be a no-op (empty group) and must not panic.
+	time.Sleep(200 * time.Millisecond)
+	pipeline.GetState().BIHost().CleanupKey("stage-untrack-ut")
 }
 
 func TestRun_NonDetachBIHostStillWaitsAndDoesNotTrack(t *testing.T) {

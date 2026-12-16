@@ -223,3 +223,97 @@ func TestBIHostCleanupClearsKeyedAndUnkeyed(t *testing.T) {
 	waitDone(cmdKeyed)
 	waitDone(cmdUnkeyed)
 }
+
+func TestBIHostCleanupKeyEmptyNoop(t *testing.T) {
+	var bi BIHostState
+	bi.CleanupKey("") // must not panic or touch state
+	assert.Equal(t, 0, bi.Port())
+}
+
+func TestIsBIHostModeTrueUpper(t *testing.T) {
+	assert.True(t, IsBIHostMode(map[string]string{HARNESS_BI_HOST_MODE: "TRUE"}))
+}
+
+func TestApplyStageBIHostEnvsNilState(t *testing.T) {
+	env, err := ApplyStageBIHostEnvs(map[string]string{HARNESS_BI_HOST_MODE: "true"}, nil)
+	require.NoError(t, err)
+	assert.NotEmpty(t, env[envCacheServiceHTTPSBind])
+}
+
+func TestBIHostUntrackProcessForKey(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("sleep detach test is unix-oriented")
+	}
+	var bi BIHostState
+
+	// nil process is a no-op
+	bi.UntrackProcessForKey("stage-a", nil)
+	bi.UntrackProcessForKey("", nil)
+
+	cmdKeep := exec.Command("sleep", "30") //nolint:gosec
+	cmdDrop := exec.Command("sleep", "30") //nolint:gosec
+	cmdUnkeyedKeep := exec.Command("sleep", "30") //nolint:gosec
+	cmdUnkeyedDrop := exec.Command("sleep", "30") //nolint:gosec
+	require.NoError(t, cmdKeep.Start())
+	require.NoError(t, cmdDrop.Start())
+	require.NoError(t, cmdUnkeyedKeep.Start())
+	require.NoError(t, cmdUnkeyedDrop.Start())
+	t.Cleanup(func() {
+		_ = cmdKeep.Process.Kill()
+		_ = cmdDrop.Process.Kill()
+		_ = cmdUnkeyedKeep.Process.Kill()
+		_ = cmdUnkeyedDrop.Process.Kill()
+		_, _ = cmdKeep.Process.Wait()
+		_, _ = cmdDrop.Process.Wait()
+		_, _ = cmdUnkeyedKeep.Process.Wait()
+		_, _ = cmdUnkeyedDrop.Process.Wait()
+	})
+
+	bi.TrackProcessForKey("stage-a", cmdKeep.Process)
+	bi.TrackProcessForKey("stage-a", cmdDrop.Process)
+	bi.TrackProcess(cmdUnkeyedKeep.Process)
+	bi.TrackProcess(cmdUnkeyedDrop.Process)
+
+	// Empty key group is a no-op
+	bi.UntrackProcessForKey("missing", cmdDrop.Process)
+
+	bi.UntrackProcessForKey("stage-a", cmdDrop.Process)
+	bi.UntrackProcessForKey("", cmdUnkeyedDrop.Process)
+
+	// Dropped PIDs must not be killed by CleanupKey / Cleanup of remaining entries.
+	bi.CleanupKey("stage-a")
+	require.NoError(t, cmdDrop.Process.Signal(syscall.Signal(0)), "untracked keyed PID must not be killed")
+	waitKilled := func(cmd *exec.Cmd, label string) {
+		t.Helper()
+		done := make(chan error, 1)
+		go func() { done <- cmd.Wait() }()
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("%s was not killed", label)
+		}
+	}
+	waitKilled(cmdKeep, "remaining keyed PID")
+
+	bi.Cleanup()
+	require.NoError(t, cmdUnkeyedDrop.Process.Signal(syscall.Signal(0)), "untracked unkeyed PID must not be killed")
+	waitKilled(cmdUnkeyedKeep, "remaining unkeyed PID")
+}
+
+func TestBIHostUntrackProcessForKeyDeletesEmptyGroup(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("sleep detach test is unix-oriented")
+	}
+	var bi BIHostState
+	cmd := exec.Command("sleep", "30") //nolint:gosec
+	require.NoError(t, cmd.Start())
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		_, _ = cmd.Process.Wait()
+	})
+	bi.TrackProcessForKey("solo", cmd.Process)
+	bi.UntrackProcessForKey("solo", cmd.Process)
+	// Group removed — CleanupKey must be a no-op (process stays alive).
+	bi.CleanupKey("solo")
+	require.NoError(t, cmd.Process.Signal(syscall.Signal(0)), "untracked solo PID must survive CleanupKey")
+}
