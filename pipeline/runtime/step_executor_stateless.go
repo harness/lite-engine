@@ -80,7 +80,9 @@ func (e *StepExecutorStateless) executeStep( //nolint:gocritic
 	// Host-only BI: allocate a per-execution port when the caller has not already
 	// set CACHE_SERVICE_HTTPS_BIND (Unified runner applies stage-scoped ports).
 	// Pass nil so ApplyStatelessBIHostEnvs uses a local BIHostState — Stateless
-	// requests share no process-global port and have no destroy Cleanup.
+	// shares no process-global port. Detached host BI PIDs are tracked under
+	// HARNESS_BI_STAGE_KEY on the global BIHostState; Unified runner EndTransaction
+	// calls CleanupKey for that stage.
 	envs, biErr := pipeline.ApplyStatelessBIHostEnvs(r.Envs, nil)
 	if biErr != nil {
 		return nil, nil, nil, nil, nil, nil, "", biErr

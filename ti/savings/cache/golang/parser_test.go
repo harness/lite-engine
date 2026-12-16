@@ -191,6 +191,24 @@ func TestDefaultSharedEngineVolPath(t *testing.T) {
 	if got != eng && got != "/tmp/engine" && got != `C:\tmp\engine` && got != `\tmp\engine` {
 		t.Fatalf("defaultSharedEngineVolPath(envs) = %q, want %q or canonical", got, eng)
 	}
+
+	// A canonical engine directory may exist but be empty on local Docker
+	// runners. Prefer the workdir engine directory containing this execution's
+	// report so savings are not silently skipped.
+	report := filepath.Join(eng, "harness", "exec-local", "go-cache-report.json")
+	if err := os.MkdirAll(filepath.Dir(report), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(report, []byte(`{"version":1}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got = defaultSharedEngineVolPath(map[string]string{
+		"HARNESS_WORKDIR":      workdir,
+		"HARNESS_EXECUTION_ID": "exec-local",
+	})
+	if got != eng {
+		t.Fatalf("defaultSharedEngineVolPath(scoped report) = %q, want %q", got, eng)
+	}
 }
 
 // TestParseSavings_SharedEngineVolFindsReport covers CI-25598: go-cache-proxy

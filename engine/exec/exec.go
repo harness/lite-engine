@@ -14,9 +14,9 @@ import (
 
 	pruntime "github.com/drone/runner-go/pipeline/runtime"
 	"github.com/harness/lite-engine/engine/logutil"
-	"github.com/harness/lite-engine/pipeline"
 	"github.com/harness/lite-engine/engine/spec"
 	"github.com/harness/lite-engine/internal/safego"
+	"github.com/harness/lite-engine/pipeline"
 	"github.com/sirupsen/logrus"
 )
 
@@ -69,7 +69,10 @@ func Run(ctx context.Context, step *spec.Step, output io.Writer) (*pruntime.Stat
 	// Other detach host steps keep the wait/abort path so logs stay open and
 	// cancel/timeout still reap the child.
 	if pipeline.ShouldDetachReturnEarlyForBI(step.Detach, step.Envs) {
-		pipeline.GetState().BIHost().TrackProcess(cmd.Process)
+		// Keyed when Unified local runner sets HARNESS_BI_STAGE_KEY so EndTransaction
+		// can kill this stage's proxy without affecting concurrent stages. Unkeyed
+		// keeps hosted VM HandleDestroy behavior unchanged.
+		pipeline.GetState().BIHost().TrackProcessForKey(pipeline.BIStageKey(step.Envs), cmd.Process)
 		safego.WithContext(ctx, "wait_bi_detach", func(ctx context.Context) {
 			_ = cmd.Wait()
 		})

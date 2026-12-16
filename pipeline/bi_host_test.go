@@ -150,3 +150,75 @@ func TestShouldDetachReturnEarlyForBI(t *testing.T) {
 	assert.False(t, ShouldDetachReturnEarlyForBI(false, map[string]string{HARNESS_BI_HOST_MODE: "true"}))
 	assert.True(t, ShouldDetachReturnEarlyForBI(true, map[string]string{HARNESS_BI_HOST_MODE: "true"}))
 }
+
+func TestBIStageKey(t *testing.T) {
+	assert.Equal(t, "", BIStageKey(nil))
+	assert.Equal(t, "", BIStageKey(map[string]string{}))
+	assert.Equal(t, "stage-a", BIStageKey(map[string]string{HARNESS_BI_STAGE_KEY: "stage-a"}))
+}
+
+func TestBIHostCleanupKeyIsolatesStages(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("sleep detach test is unix-oriented")
+	}
+	var bi BIHostState
+	cmdA := exec.Command("sleep", "30") //nolint:gosec
+	cmdB := exec.Command("sleep", "30") //nolint:gosec
+	require.NoError(t, cmdA.Start())
+	require.NoError(t, cmdB.Start())
+	bi.TrackProcessForKey("stage-a", cmdA.Process)
+	bi.TrackProcessForKey("stage-b", cmdB.Process)
+
+	bi.CleanupKey("stage-a")
+
+	doneA := make(chan error, 1)
+	go func() { doneA <- cmdA.Wait() }()
+	select {
+	case <-doneA:
+	case <-time.After(2 * time.Second):
+		t.Fatal("stage-a process was not killed by CleanupKey")
+	}
+
+	// stage-b must still be running
+	assert.Nil(t, cmdB.ProcessState)
+	bi.CleanupKey("stage-b")
+	doneB := make(chan error, 1)
+	go func() { doneB <- cmdB.Wait() }()
+	select {
+	case <-doneB:
+	case <-time.After(2 * time.Second):
+		t.Fatal("stage-b process was not killed by CleanupKey")
+	}
+}
+
+func TestBIHostCleanupClearsKeyedAndUnkeyed(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("sleep detach test is unix-oriented")
+	}
+	var bi BIHostState
+	_, err := bi.AllocatePort()
+	require.NoError(t, err)
+
+	cmdKeyed := exec.Command("sleep", "30")   //nolint:gosec
+	cmdUnkeyed := exec.Command("sleep", "30") //nolint:gosec
+	require.NoError(t, cmdKeyed.Start())
+	require.NoError(t, cmdUnkeyed.Start())
+	bi.TrackProcessForKey("stage-a", cmdKeyed.Process)
+	bi.TrackProcess(cmdUnkeyed.Process)
+
+	bi.Cleanup()
+	assert.Equal(t, 0, bi.Port())
+
+	waitDone := func(cmd *exec.Cmd) {
+		t.Helper()
+		done := make(chan error, 1)
+		go func() { done <- cmd.Wait() }()
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			t.Fatal("process was not killed by Cleanup")
+		}
+	}
+	waitDone(cmdKeyed)
+	waitDone(cmdUnkeyed)
+}

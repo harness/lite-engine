@@ -14,7 +14,10 @@ import (
 
 const (
 	// HARNESS_BI_HOST_MODE is set by ci-manager when BUILD_CACHE runs containerless on the host.
-	HARNESS_BI_HOST_MODE     = "HARNESS_BI_HOST_MODE"
+	HARNESS_BI_HOST_MODE = "HARNESS_BI_HOST_MODE"
+	// HARNESS_BI_STAGE_KEY is set by Unified local runner so detached host BI
+	// processes can be cleaned up per stage without touching sibling stages.
+	HARNESS_BI_STAGE_KEY     = "HARNESS_BI_STAGE_KEY"
 	envCacheProxyEndpoint    = "HARNESS_CACHE_PROXY_ENDPOINT"
 	envCacheServiceEndpoint  = "HARNESS_CACHE_SERVICE_ENDPOINT"
 	envCacheServiceHTTPSBind = "CACHE_SERVICE_HTTPS_BIND"
@@ -22,10 +25,13 @@ const (
 )
 
 // BIHostState tracks host-only Build Intelligence proxy port and processes for a stage.
+// Unkeyed procs are used by the LE HTTP server (one stage per process). Keyed
+// procs support Unified local / Stateless where one process hosts many stages.
 type BIHostState struct {
-	mu    sync.Mutex
-	port  int
-	procs []*os.Process
+	mu         sync.Mutex
+	port       int
+	procs      []*os.Process
+	procsByKey map[string][]*os.Process
 }
 
 // AllocatePort binds an ephemeral localhost TCP port and remembers it for the stage.
@@ -52,25 +58,73 @@ func (b *BIHostState) Port() int {
 	return b.port
 }
 
-// TrackProcess registers a host BI process to kill on stage destroy.
+// TrackProcess registers a host BI process to kill on stage destroy (unkeyed).
+// Prefer TrackProcessForKey when a stage key is available (Unified local).
 func (b *BIHostState) TrackProcess(p *os.Process) {
+	b.TrackProcessForKey("", p)
+}
+
+// TrackProcessForKey registers a host BI process under key. Empty key uses the
+// unkeyed list (hosted VM / HandleDestroy path).
+func (b *BIHostState) TrackProcessForKey(key string, p *os.Process) {
 	if p == nil {
 		return
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.procs = append(b.procs, p)
+	if key == "" {
+		b.procs = append(b.procs, p)
+		return
+	}
+	if b.procsByKey == nil {
+		b.procsByKey = make(map[string][]*os.Process)
+	}
+	b.procsByKey[key] = append(b.procsByKey[key], p)
 }
 
-// Cleanup kills tracked host BI processes and clears the stage port.
-func (b *BIHostState) Cleanup() {
+// CleanupKey kills host BI processes tracked for key only. Does not clear port
+// (port ownership stays with the runner BIHostStore for Unified local).
+func (b *BIHostState) CleanupKey(key string) {
+	if key == "" {
+		return
+	}
 	b.mu.Lock()
-	defer b.mu.Unlock()
-	for _, p := range b.procs {
+	procs := b.procsByKey[key]
+	if b.procsByKey != nil {
+		delete(b.procsByKey, key)
+	}
+	b.mu.Unlock()
+	for _, p := range procs {
 		_ = p.Kill()
 	}
+}
+
+// Cleanup kills all tracked host BI processes (keyed and unkeyed) and clears
+// the stage port. Used by HandleDestroy on the LE HTTP server.
+func (b *BIHostState) Cleanup() {
+	b.mu.Lock()
+	procs := b.procs
 	b.procs = nil
+	byKey := b.procsByKey
+	b.procsByKey = nil
 	b.port = 0
+	b.mu.Unlock()
+	for _, p := range procs {
+		_ = p.Kill()
+	}
+	for _, group := range byKey {
+		for _, p := range group {
+			_ = p.Kill()
+		}
+	}
+}
+
+// BIStageKey returns the Unified-local stage key from step envs, or "".
+func BIStageKey(env map[string]string) string {
+	if env == nil {
+		return ""
+	}
+	return env[HARNESS_BI_STAGE_KEY]
 }
 
 // copyEnvs returns a shallow copy so callers' maps are not mutated in place.

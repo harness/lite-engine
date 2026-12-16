@@ -64,6 +64,15 @@ func defaultSharedEngineVolPath(envs map[string]string) string {
 	if workdir := envValue(envs, "HARNESS_WORKDIR"); workdir != "" {
 		candidates = append(candidates, filepath.Join(workdir, "tmp", "engine"))
 	}
+	scope := executionScopeWithEnvs(envs)
+	for _, cand := range candidates {
+		if fi, err := os.Stat(cand); err == nil && fi.IsDir() {
+			report := filepath.Join(cand, "harness", scope, "go-cache-report.json")
+			if _, err := os.Stat(report); err == nil {
+				return cand
+			}
+		}
+	}
 	for _, cand := range candidates {
 		if fi, err := os.Stat(cand); err == nil && fi.IsDir() {
 			return cand
@@ -108,11 +117,12 @@ func findReportFiles(workspace string, envs map[string]string) []string {
 		add(explicit)
 	}
 	// Prefer the LE shared engine volume (mounted into containerized steps on
-	// hosted/VM/local Docker). Writers nest under harness/<scope>/ so concurrent
-	// stages do not clobber each other; keep the legacy flat path for older
-	// go-cache-proxy builds. Never glob harness/*/ — that would parse/remove
-	// sibling executions' reports on a shared /tmp/engine. K8s has no
-	// /tmp/engine — skipped.
+	// hosted/VM/local Docker). Writers nest under harness/<scope>/ where scope
+	// prefers HARNESS_EXECUTION_ID (plan execution id) — unique across pipeline
+	// runs, but shared by parallel stages of the same run. Keep the legacy flat
+	// path for older go-cache-proxy builds. Never glob harness/*/ — that would
+	// parse/remove sibling executions' reports on a shared /tmp/engine. K8s has
+	// no /tmp/engine — skipped.
 	if eng := sharedEngineVolPath(envs); eng != "" {
 		cleanEng := filepath.Clean(eng)
 		scope := executionScopeWithEnvs(envs)
