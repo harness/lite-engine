@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"runtime"
 	"strconv"
+	"syscall"
 	"testing"
 	"time"
 
@@ -179,8 +180,8 @@ func TestBIHostCleanupKeyIsolatesStages(t *testing.T) {
 		t.Fatal("stage-a process was not killed by CleanupKey")
 	}
 
-	// stage-b must still be running
-	assert.Nil(t, cmdB.ProcessState)
+	// ProcessState is nil until Wait; probe liveness so a cross-stage Kill would fail.
+	require.NoError(t, cmdB.Process.Signal(syscall.Signal(0)), "stage-b must still be running")
 	bi.CleanupKey("stage-b")
 	doneB := make(chan error, 1)
 	go func() { doneB <- cmdB.Wait() }()

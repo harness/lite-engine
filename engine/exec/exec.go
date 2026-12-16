@@ -72,9 +72,12 @@ func Run(ctx context.Context, step *spec.Step, output io.Writer) (*pruntime.Stat
 		// Keyed when Unified local runner sets HARNESS_BI_STAGE_KEY so EndTransaction
 		// can kill this stage's proxy without affecting concurrent stages. Unkeyed
 		// keeps hosted VM HandleDestroy behavior unchanged.
-		pipeline.GetState().BIHost().TrackProcessForKey(pipeline.BIStageKey(step.Envs), cmd.Process)
+		biKey := pipeline.BIStageKey(step.Envs)
+		pipeline.GetState().BIHost().TrackProcessForKey(biKey, cmd.Process)
 		safego.WithContext(ctx, "wait_bi_detach", func(ctx context.Context) {
 			_ = cmd.Wait()
+			// Drop the PID after reap so a later CleanupKey cannot Kill a reused PID.
+			pipeline.GetState().BIHost().UntrackProcessForKey(biKey, cmd.Process)
 		})
 		return &pruntime.State{Exited: false}, nil
 	}

@@ -117,25 +117,21 @@ func findReportFiles(workspace string, envs map[string]string) []string {
 		add(explicit)
 	}
 	// Prefer the LE shared engine volume (mounted into containerized steps on
-	// hosted/VM/local Docker). Writers nest under harness/<scope>/ where scope
-	// prefers HARNESS_EXECUTION_ID (plan execution id) — unique across pipeline
-	// runs, but shared by parallel stages of the same run. Keep the legacy flat
-	// path for older go-cache-proxy builds. Never glob harness/*/ — that would
-	// parse/remove sibling executions' reports on a shared /tmp/engine. K8s has
-	// no /tmp/engine — skipped.
+	// hosted/VM/local Docker). Writers nest under harness/<scope>/. Scope is
+	// exec_stage when both IDs exist (parallel stages isolated); exec-only for
+	// older go-cache-proxy builds is still checked as a fallback. Never glob
+	// harness/*/ — that would parse/remove sibling executions' reports on a
+	// shared /tmp/engine. K8s has no /tmp/engine — skipped.
 	if eng := sharedEngineVolPath(envs); eng != "" {
 		cleanEng := filepath.Clean(eng)
-		scope := executionScopeWithEnvs(envs)
-		scoped := filepath.Join(cleanEng, "harness", scope, "go-cache-report.json")
-		add(scoped)
+		for _, scope := range executionScopeCandidates(envs) {
+			add(filepath.Join(cleanEng, "harness", scope, "go-cache-report.json"))
+		}
 		// Legacy flat path (pre-scoped writers). Shared across executions, so
-		// only consult it when this run itself has no execution id (scope
-		// "unknown") — otherwise a concurrent stage could steal the report.
-		if scope == "unknown" {
+		// only consult it when this run itself has no execution/stage id.
+		if executionScopeWithEnvs(envs) == "unknown" {
 			add(filepath.Join(cleanEng, "go-cache-report.json"))
 		}
-		// harness/unknown/ is already the scoped path when scope=="unknown";
-		// never fall back to it for a known execution id.
 	}
 	if tmpPath := envValue(envs, "HARNESS_TMP_PATH"); tmpPath != "" {
 		isolated := isolateSharedTmpWithEnvs(tmpPath, envs)
@@ -195,13 +191,45 @@ func isHostSharedTmp(clean string) bool {
 	return clean == filepath.Clean(os.TempDir())
 }
 
+// executionScopeWithEnvs is the primary writer/reader scope. When both plan
+// execution id and stage id are set, combine them so parallel stages of one
+// run do not share harness/<scope>/go-cache-report.json.
 func executionScopeWithEnvs(envs map[string]string) string {
-	for _, key := range []string{"HARNESS_EXECUTION_ID", "HARNESS_STAGE_ID", "HARNESS_BUILD_ID"} {
-		if value := sanitizePathElement(envValue(envs, key)); value != "" {
-			return value
-		}
+	cands := executionScopeCandidates(envs)
+	if len(cands) == 0 {
+		return "unknown"
 	}
-	return "unknown"
+	return cands[0]
+}
+
+// executionScopeCandidates returns preferred scopes first, then legacy
+// fallbacks (exec-only / stage-only / build) for older writers.
+func executionScopeCandidates(envs map[string]string) []string {
+	execID := sanitizePathElement(envValue(envs, "HARNESS_EXECUTION_ID"))
+	stageID := sanitizePathElement(envValue(envs, "HARNESS_STAGE_ID"))
+	buildID := sanitizePathElement(envValue(envs, "HARNESS_BUILD_ID"))
+	var out []string
+	seen := map[string]struct{}{}
+	add := func(s string) {
+		if s == "" {
+			return
+		}
+		if _, ok := seen[s]; ok {
+			return
+		}
+		seen[s] = struct{}{}
+		out = append(out, s)
+	}
+	if execID != "" && stageID != "" {
+		add(execID + "_" + stageID)
+	}
+	add(execID)
+	add(stageID)
+	add(buildID)
+	if len(out) == 0 {
+		return []string{"unknown"}
+	}
+	return out
 }
 
 func sanitizePathElement(value string) string {

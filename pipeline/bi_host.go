@@ -99,6 +99,42 @@ func (b *BIHostState) CleanupKey(key string) {
 	}
 }
 
+// UntrackProcessForKey drops p from the keyed (or unkeyed, when key=="") list
+// without killing it. Used after Wait reaps a detached BI daemon so Cleanup /
+// CleanupKey cannot Kill a reused PID.
+func (b *BIHostState) UntrackProcessForKey(key string, p *os.Process) {
+	if p == nil {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if key == "" {
+		out := b.procs[:0]
+		for _, cur := range b.procs {
+			if cur != p {
+				out = append(out, cur)
+			}
+		}
+		b.procs = out
+		return
+	}
+	group := b.procsByKey[key]
+	if len(group) == 0 {
+		return
+	}
+	out := group[:0]
+	for _, cur := range group {
+		if cur != p {
+			out = append(out, cur)
+		}
+	}
+	if len(out) == 0 {
+		delete(b.procsByKey, key)
+		return
+	}
+	b.procsByKey[key] = out
+}
+
 // Cleanup kills all tracked host BI processes (keyed and unkeyed) and clears
 // the stage port. Used by HandleDestroy on the LE HTTP server.
 func (b *BIHostState) Cleanup() {
