@@ -280,24 +280,41 @@ func TestBIHostUntrackProcessForKey(t *testing.T) {
 	bi.UntrackProcessForKey("stage-a", cmdDrop.Process)
 	bi.UntrackProcessForKey("", cmdUnkeyedDrop.Process)
 
-	// Dropped PIDs must not be killed by CleanupKey / Cleanup of remaining entries.
+	// Wait-based liveness: Signal(0) succeeds on zombies, so unreaped killed
+	// PIDs would make a Signal probe pass vacuously.
+	dropDone := make(chan error, 1)
+	go func() { dropDone <- cmdDrop.Wait() }()
+	keepDone := make(chan error, 1)
+	go func() { keepDone <- cmdKeep.Wait() }()
+
 	bi.CleanupKey("stage-a")
-	require.NoError(t, cmdDrop.Process.Signal(syscall.Signal(0)), "untracked keyed PID must not be killed")
-	waitKilled := func(cmd *exec.Cmd, label string) {
-		t.Helper()
-		done := make(chan error, 1)
-		go func() { done <- cmd.Wait() }()
-		select {
-		case <-done:
-		case <-time.After(2 * time.Second):
-			t.Fatalf("%s was not killed", label)
-		}
+	select {
+	case <-dropDone:
+		t.Fatal("untracked keyed PID was killed by CleanupKey")
+	case <-time.After(150 * time.Millisecond):
 	}
-	waitKilled(cmdKeep, "remaining keyed PID")
+	select {
+	case <-keepDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("remaining keyed PID was not killed")
+	}
+
+	unkeyedDropDone := make(chan error, 1)
+	go func() { unkeyedDropDone <- cmdUnkeyedDrop.Wait() }()
+	unkeyedKeepDone := make(chan error, 1)
+	go func() { unkeyedKeepDone <- cmdUnkeyedKeep.Wait() }()
 
 	bi.Cleanup()
-	require.NoError(t, cmdUnkeyedDrop.Process.Signal(syscall.Signal(0)), "untracked unkeyed PID must not be killed")
-	waitKilled(cmdUnkeyedKeep, "remaining unkeyed PID")
+	select {
+	case <-unkeyedDropDone:
+		t.Fatal("untracked unkeyed PID was killed by Cleanup")
+	case <-time.After(150 * time.Millisecond):
+	}
+	select {
+	case <-unkeyedKeepDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("remaining unkeyed PID was not killed")
+	}
 }
 
 func TestBIHostUntrackProcessForKeyDeletesEmptyGroup(t *testing.T) {
@@ -313,7 +330,14 @@ func TestBIHostUntrackProcessForKeyDeletesEmptyGroup(t *testing.T) {
 	})
 	bi.TrackProcessForKey("solo", cmd.Process)
 	bi.UntrackProcessForKey("solo", cmd.Process)
+
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
 	// Group removed — CleanupKey must be a no-op (process stays alive).
 	bi.CleanupKey("solo")
-	require.NoError(t, cmd.Process.Signal(syscall.Signal(0)), "untracked solo PID must survive CleanupKey")
+	select {
+	case <-done:
+		t.Fatal("untracked solo PID was killed by CleanupKey")
+	case <-time.After(150 * time.Millisecond):
+	}
 }
