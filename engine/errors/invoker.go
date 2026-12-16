@@ -47,12 +47,6 @@ func InvokeHcliEvaluate(ctx context.Context, yamlPath, cacheDir, stdoutPath, std
 		"--pipeline-id=" + pipelineID,
 	}
 
-	logrus.WithFields(logrus.Fields{
-		"step_id":   stepID,
-		"yaml_path": yamlPath,
-		"exit_code": exitCode,
-	}).Infoln("Running harness execute error:evaluate")
-
 	cmd := exec.CommandContext(ctx, "harness", cmdArgs...)
 	var stderrBuf bytes.Buffer
 	cmd.Stderr = &stderrBuf
@@ -73,11 +67,6 @@ func InvokeHcliEvaluate(ctx context.Context, yamlPath, cacheDir, stdoutPath, std
 		}).Warnln("harness execute error:evaluate command failed")
 		return nil, fmt.Errorf("harness execute error:evaluate failed: %w (stderr: %s)", err, stderrStr)
 	}
-
-	logrus.WithFields(logrus.Fields{
-		"step_id":    stepID,
-		"raw_output": strings.TrimSpace(string(output)),
-	}).Infoln("Harness CLI evaluation returned")
 
 	var result EvaluationResult
 	if err := json.Unmarshal(output, &result); err != nil {
