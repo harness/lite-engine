@@ -77,6 +77,18 @@ func (e *StepExecutorStateless) executeStep( //nolint:gocritic
 	writer logstream.Writer,
 ) (*runtime.State, map[string]string,
 	map[string]string, []byte, []*api.OutputV2, *types.TelemetryData, string, error) {
+	// Host-only BI: allocate a per-execution port when the caller has not already
+	// set CACHE_SERVICE_HTTPS_BIND (Unified runner applies stage-scoped ports).
+	// Pass nil so ApplyStatelessBIHostEnvs uses a local BIHostState — Stateless
+	// shares no process-global port. Detached host BI PIDs are tracked under
+	// HARNESS_BI_STAGE_KEY on the global BIHostState; Unified runner EndTransaction
+	// calls CleanupKey for that stage.
+	envs, biErr := pipeline.ApplyStatelessBIHostEnvs(r.Envs, nil)
+	if biErr != nil {
+		return nil, nil, nil, nil, nil, nil, "", biErr
+	}
+	r.Envs = envs
+
 	runFunc := func(ctx context.Context, step *spec.Step, output io.Writer, isDrone bool, isHosted bool) (*runtime.State, error) {
 		return engine.RunStep(ctx, engine.Opts{Opts: docker.Opts{DockerClient: dockerClient}}, step, output, cfg, isDrone, isHosted)
 	}

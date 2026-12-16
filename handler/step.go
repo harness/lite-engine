@@ -37,6 +37,13 @@ func HandleStartStep(e *pruntime.StepExecutor) http.HandlerFunc {
 
 		s.Volumes = append(s.Volumes, getSharedVolumeMount())
 
+		envs, biErr := pipeline.ApplyStageBIHostEnvs(s.Envs, pipeline.GetState().BIHost())
+		if biErr != nil {
+			WriteError(w, biErr)
+			return
+		}
+		s.Envs = envs
+
 		// Stage runtime id will only flow when distributed dlite is enabled
 		if s.StageRuntimeID != "" {
 			err = e.StartStepWithStatusUpdate(r.Context(), &s)

@@ -16,6 +16,7 @@ import (
 	"github.com/harness/lite-engine/engine/logutil"
 	"github.com/harness/lite-engine/engine/spec"
 	"github.com/harness/lite-engine/internal/safego"
+	"github.com/harness/lite-engine/pipeline"
 	"github.com/sirupsen/logrus"
 )
 
@@ -59,6 +60,27 @@ func Run(ctx context.Context, step *spec.Step, output io.Writer) (*pruntime.Stat
 		return nil, err
 	}
 	logrus.WithContext(ctx).Infoln(fmt.Sprintf("Started command on host for step %s %s [PID: %d]", step.ID, step.Name, cmd.Process.Pid))
+
+	// Host-only BI cache-proxy is a long-lived detached daemon. Track + return
+	// once launched so Stateless executors (Unified local runner) do not block.
+	// Only the detached daemon is tracked (not every BI-mode step) so Cleanup
+	// never Kill()s a reused PID from an already-exited process. A background
+	// Wait reaps the child to avoid zombies; destroy still Kill()s if needed.
+	// Other detach host steps keep the wait/abort path so logs stay open and
+	// cancel/timeout still reap the child.
+	if pipeline.ShouldDetachReturnEarlyForBI(step.Detach, step.Envs) {
+		// Keyed when Unified local runner sets HARNESS_BI_STAGE_KEY so EndTransaction
+		// can kill this stage's proxy without affecting concurrent stages. Unkeyed
+		// keeps hosted VM HandleDestroy behavior unchanged.
+		biKey := pipeline.BIStageKey(step.Envs)
+		pipeline.GetState().BIHost().TrackProcessForKey(biKey, cmd.Process)
+		safego.WithContext(ctx, "wait_bi_detach", func(ctx context.Context) {
+			_ = cmd.Wait()
+			// Drop the PID after reap so a later CleanupKey cannot Kill a reused PID.
+			pipeline.GetState().BIHost().UntrackProcessForKey(biKey, cmd.Process)
+		})
+		return &pruntime.State{Exited: false}, nil
+	}
 
 	cmdSignal := make(chan cmdResult, 1)
 	safego.WithContext(ctx, "wait_process", func(ctx context.Context) {

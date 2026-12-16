@@ -55,6 +55,13 @@ type State struct {
 
 	// OS stats live log streaming - map of key -> entry to support multiple concurrent stages
 	osStatsEntries map[string]*OSStatsEntry
+
+	biHost BIHostState
+}
+
+// BIHost returns the host-only Build Intelligence state for this stage.
+func (s *State) BIHost() *BIHostState {
+	return &s.biHost
 }
 
 // OSStatsEntry holds the writer, cancel function, and getSummaryData for a single OS stats stream.
