@@ -54,6 +54,7 @@ func executeRunStep(ctx context.Context, f RunFunc, r *api.StartStepRequest, out
 	internalTempFiles = append(internalTempFiles, exportEnvFile)
 	step.Envs["DRONE_ENV"] = exportEnvFile
 	telemetryData := &types.TelemetryData{}
+	coverageMarker := setCoverageTelemetryEnv(step)
 
 	// Set annotations file path for producers to write rich annotations JSON
 	annotationsFile := fmt.Sprintf("%s/%s-annotations.json", pipeline.GetSharedVolPath(), step.ID)
@@ -183,6 +184,8 @@ func executeRunStep(ctx context.Context, f RunFunc, r *api.StartStepRequest, out
 		stepType = common.StepTypeRun
 	}
 	optimizationState = savings.ParseAndUploadSavings(ctx, r.WorkingDir, log, step.Name, checkStepSuccess(exited, err), timeTakenMs, tiConfig, step.Envs, telemetryData, stepType)
+
+	fillCoverageTelemetry(coverageMarker, telemetryData)
 
 	// only for git-clone-step
 	if buildLangFile, found := step.Envs["PLUGIN_BUILD_TOOL_FILE"]; found {

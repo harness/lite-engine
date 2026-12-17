@@ -73,6 +73,7 @@ func executeRunTestsV2Step(ctx context.Context, f RunFunc, r *api.StartStepReque
 	setTiEnvVariables(step, tiConfig)
 	step.Entrypoint = r.RunTestsV2.Entrypoint
 	telemetryData := &types.TelemetryData{}
+	coverageMarker := setCoverageTelemetryEnv(step)
 
 	preCmd, selectedCountsFromReports, err := setupRunTestV2(
 		ctx, &r.RunTestsV2, step.Name, r.WorkingDir, step.ID, log, step.Envs, tiConfig,
@@ -152,6 +153,7 @@ func executeRunTestsV2Step(ctx context.Context, f RunFunc, r *api.StartStepReque
 	}
 
 	optimizationState = savings.ParseAndUploadSavings(ctx, r.WorkingDir, log, step.Name, checkStepSuccess(exited, err), timeTakenMs, tiConfig, step.Envs, telemetryData, common.StepTypeRunTestsV2)
+	fillCoverageTelemetry(coverageMarker, telemetryData)
 
 	exportEnvs, _ := fetchExportedVarsFromEnvFile(exportEnvFile, out, useCINewGodotEnvVersion)
 	artifact, _ := fetchArtifactDataFromArtifactFile(artifactFile, out)

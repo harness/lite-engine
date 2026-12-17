@@ -945,7 +945,7 @@ func convertPollResponseWithErrorDetails(r *api.PollStepResponse, envs map[strin
 			Outputs:                r.OutputV2,
 			ErrorMessage:           r.Error,
 			OptimizationState:      r.OptimizationState,
-			TelemetryData:          r.TelemetryData,
+			TelemetryData:          withoutCoverageTelemetry(r.TelemetryData),
 			ErrorDetails:           errorDetails,
 			NativeArtifactOutput:   r.NativeArtifactOutput,
 			GitCloneMetadata:       r.GitCloneMetadata,
