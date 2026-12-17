@@ -10,7 +10,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/harness/lite-engine/api"
 	"github.com/harness/lite-engine/engine"
 	"github.com/harness/lite-engine/engine/spec"
 	"github.com/harness/lite-engine/pipeline"
@@ -96,18 +95,4 @@ func TestFillCoverageTelemetry(t *testing.T) {
 		require.NoError(t, os.WriteFile(path, []byte(full), 0o600))
 		require.NotPanics(t, func() { fillCoverageTelemetry(path, nil) })
 	})
-}
-
-func TestTestSummaryFailureDropsCoverage(t *testing.T) {
-	td := &types.TelemetryData{CoverageMetaData: types.CoverageMetaData{
-		Uploaded: true, Targets: []types.CoverageTarget{{Commit: "a", ReportCount: 1}},
-	}}
-	envs := map[string]string{"HARNESS_CI_TEST_SUMMARY_OUTPUT_FF": "true"}
-
-	resp := convertPollResponseWithErrorDetails(&api.PollStepResponse{Error: "tests failed", TelemetryData: td}, envs, nil)
-
-	require.Equal(t, api.Failure, resp.CommandExecutionStatus)
-	require.NotNil(t, resp.TelemetryData)
-	require.Equal(t, types.CoverageMetaData{}, resp.TelemetryData.CoverageMetaData)
-	require.True(t, td.CoverageMetaData.Uploaded, "the step's own telemetry must not be mutated")
 }

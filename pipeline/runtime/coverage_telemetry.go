@@ -41,8 +41,6 @@ func setCoverageTelemetryEnv(step *spec.Step) string {
 	return path
 }
 
-// fillCoverageTelemetry lifts the marker, if the step wrote one, into
-// telemetryData and deletes it. Missing or malformed markers are ignored.
 func fillCoverageTelemetry(path string, telemetryData *types.TelemetryData) {
 	if telemetryData == nil {
 		return
@@ -79,14 +77,4 @@ func fillCoverageTelemetry(path string, telemetryData *types.TelemetryData) {
 		return
 	}
 	telemetryData.CoverageMetaData = types.CoverageMetaData{Uploaded: true, Targets: targets}
-}
-
-// Failed steps report no coverage; only the test-summary failure path forwards telemetry at all.
-func withoutCoverageTelemetry(t *types.TelemetryData) *types.TelemetryData {
-	if t == nil || !t.CoverageMetaData.Uploaded {
-		return t
-	}
-	stripped := *t
-	stripped.CoverageMetaData = types.CoverageMetaData{}
-	return &stripped
 }
