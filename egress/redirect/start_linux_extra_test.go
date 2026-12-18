@@ -40,10 +40,11 @@ func standIn(t *testing.T) int {
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		if raw, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/cmdline"); err == nil && isSidecarArgs(raw) {
-			break
+			return pid
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
+	t.Fatal("the stand-in never showed the sidecar command line")
 	return pid
 }
 
