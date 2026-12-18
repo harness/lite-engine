@@ -229,7 +229,7 @@ func Test_createJavaConfigFile(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			tmpDir := t.TempDir()
-			iniFile, err := createJavaConfigFile(tmpDir, filesystem.New(), logrus.New(), "/filter/filter_0", "/out/", 0, tt.envs)
+			iniFile, err := createJavaConfigFile("/harness/ws", tmpDir, filesystem.New(), logrus.New(), "/filter/filter_0", "/filter/skip_tests_0", "/out/", 0, tt.envs)
 			assert.Nil(t, err)
 
 			contents, err := os.ReadFile(iniFile)
@@ -238,10 +238,16 @@ func Test_createJavaConfigFile(t *testing.T) {
 
 			assert.Contains(t, config, "packageInference: true")
 			assert.Contains(t, config, "filterFile: /filter/filter_0")
+			// Bazel strips TI_SKIP_FILE_PATH from the test environment, so the skip file
+			// must reach the agent through the config file.
+			assert.Contains(t, config, "skipFile: /filter/skip_tests_0")
 			if tt.wantEnhance {
 				assert.Contains(t, config, "sourceFilesNonNative: true")
 				assert.Contains(t, config, "ignoreMethodLevel: true")
+				// Bazel strips HARNESS_WORKSPACE, so the root must be in the config.
+				assert.Contains(t, config, "workspace: /harness/ws")
 			} else {
+				assert.NotContains(t, config, "workspace:")
 				assert.NotContains(t, config, "sourceFilesNonNative")
 				assert.NotContains(t, config, "ignoreMethodLevel")
 			}
@@ -336,13 +342,102 @@ func Test_MatrixParallelismShardPaths(t *testing.T) {
 			filterPath := getFilterFilePath(tmpDir, splitIdx)
 			skipPath := getSkipTestsFilePath(tmpDir, splitIdx)
 			failedPath := getFailedTestsFilePath(tmpDir, splitIdx)
-			iniPath, err := createJavaConfigFile(tmpDir, filesystem.New(), logrus.New(), filterPath, "/out", splitIdx, tt.envs)
+			iniPath, err := createJavaConfigFile("/harness/ws", tmpDir, filesystem.New(), logrus.New(), filterPath, skipPath, "/out", splitIdx, tt.envs)
 			assert.Nil(t, err)
 
 			assert.True(t, strings.HasSuffix(filterPath, tt.wantFilter), "filterPath must end with %s, got %s", tt.wantFilter, filterPath)
 			assert.True(t, strings.HasSuffix(skipPath, tt.wantSkipFile), "skipPath must end with %s, got %s", tt.wantSkipFile, skipPath)
 			assert.True(t, strings.HasSuffix(failedPath, tt.wantFailed), "failedPath must end with %s, got %s", tt.wantFailed, failedPath)
 			assert.True(t, strings.HasSuffix(iniPath, tt.wantConfigIni), "iniPath must end with %s, got %s", tt.wantConfigIni, iniPath)
+
+			// The config must name this shard's skip file, the same path exported as TI_SKIP_FILE_PATH.
+			iniContents, err := os.ReadFile(iniPath)
+			assert.Nil(t, err)
+			assert.Contains(t, string(iniContents), "skipFile: "+skipPath)
+		})
+	}
+}
+
+// parseJavaAgentConfig reads the agent's config.ini ("key: value" per line) into a map.
+func parseJavaAgentConfig(t *testing.T, path string) map[string]string {
+	t.Helper()
+	contents, err := os.ReadFile(path)
+	assert.Nil(t, err)
+	cfg := map[string]string{}
+	for _, line := range strings.Split(string(contents), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		key, value, found := strings.Cut(line, ":")
+		assert.True(t, found, "config line without a key: %q", line)
+		_, dup := cfg[key]
+		assert.False(t, dup, "config key %q written twice", key)
+		cfg[key] = strings.TrimSpace(value)
+	}
+	return cfg
+}
+
+// Test_JavaAgentConfig_SelfContainedForBazel guards CI-26980. Bazel runs each test in a
+// sandbox with a clean environment and forwards only JAVA_TOOL_OPTIONS (via the .bazelrc
+// written by writetoBazelrcFile), so TI_SKIP_FILE_PATH, TI_FILTER_FILE_PATH and
+// HARNESS_WORKSPACE never reach the agent. Everything the agent needs to skip tests and to
+// split them across parallel steps must therefore be in the config.ini named by the
+// -javaagent argument. If this test fails, Bazel test skipping and test splitting break.
+func Test_JavaAgentConfig_SelfContainedForBazel(t *testing.T) {
+	parallel := map[string]string{"HARNESS_STEP_INDEX": "1", "HARNESS_STEP_TOTAL": "2"}
+	withFF := func(envs map[string]string) map[string]string {
+		out := map[string]string{"CI_TI_V2_ENHANCED_FF": "true"}
+		for k, v := range envs {
+			out[k] = v
+		}
+		return out
+	}
+	tests := []struct {
+		name          string
+		workspace     string
+		envs          map[string]string
+		wantWorkspace bool
+	}{
+		{name: "Enhanced", workspace: "/harness", envs: withFF(nil), wantWorkspace: true},
+		{name: "Enhanced_TestSplitting", workspace: "/harness", envs: withFF(parallel), wantWorkspace: true},
+		{name: "Enhanced_NoWorkspace", workspace: "", envs: withFF(parallel), wantWorkspace: false},
+		{name: "Legacy", workspace: "/harness", envs: map[string]string{}, wantWorkspace: false},
+		{name: "Legacy_TestSplitting", workspace: "/harness", envs: parallel, wantWorkspace: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tmpDir := t.TempDir()
+			splitIdx := 0
+			if instrumentation.IsParallelismActive(tt.envs) {
+				splitIdx, _ = instrumentation.GetSplitIdxAndTotalWithMatrix(tt.envs)
+			}
+			filterPath := getFilterFilePath(tmpDir, splitIdx)
+			skipPath := getSkipTestsFilePath(tmpDir, splitIdx)
+
+			iniPath, err := createJavaConfigFile(tt.workspace, tmpDir, filesystem.New(), logrus.New(), filterPath, skipPath, "/out", splitIdx, tt.envs)
+			assert.Nil(t, err)
+			cfg := parseJavaAgentConfig(t, iniPath)
+
+			// The skip file drives enhanced TI and test splitting; it must be this shard's file.
+			assert.Equal(t, skipPath, cfg["skipFile"])
+			assert.Equal(t, filterPath, cfg["filterFile"])
+			if splitIdx == 1 {
+				assert.True(t, strings.HasSuffix(cfg["skipFile"], "skip_tests_1"), "shard 1 must read its own skip file, got %s", cfg["skipFile"])
+			}
+
+			// Skip entries are git-relative file paths. With no .git in the sandbox the
+			// workspace is the agent's only source root for resolving them.
+			ws, hasWS := cfg["workspace"]
+			if tt.wantWorkspace {
+				assert.Equal(t, tt.workspace, ws)
+			} else {
+				assert.False(t, hasWS, "workspace must not be written here, got %q", ws)
+			}
+
+			for key, value := range cfg {
+				assert.NotEmpty(t, value, "config key %q has an empty value", key)
+			}
 		})
 	}
 }

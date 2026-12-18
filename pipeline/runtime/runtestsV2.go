@@ -825,7 +825,7 @@ func getFailedTestsFilePath(tmpDir string, splitIdx int) string {
 	return failedTestsFilePath
 }
 
-func createJavaConfigFile(tmpDir string, fs filesystem.FileSystem, log *logrus.Logger, filterfilePath, outDir string, splitIdx int, envs map[string]string) (string, error) {
+func createJavaConfigFile(workspace, tmpDir string, fs filesystem.FileSystem, log *logrus.Logger, filterfilePath, skipTestsFilePath, outDir string, splitIdx int, envs map[string]string) (string, error) {
 	iniFileDir := fmt.Sprintf(configV2Dir, tmpDir)
 	err := fs.MkdirAll(iniFileDir, os.ModePerm)
 	if err != nil {
@@ -844,14 +844,27 @@ func createJavaConfigFile(tmpDir string, fs filesystem.FileSystem, log *logrus.L
 		enhancedOpts = `
 	sourceFilesNonNative: true
 	ignoreMethodLevel: true`
+		// The agent resolves class -> git-relative file path by scanning source roots. Under
+		// Bazel the test runs in a sandbox with no .git above the classpath and HARNESS_WORKSPACE
+		// is stripped, so without an explicit workspace no root is found and file-path
+		// entries in the skip file never match.
+		if workspace != "" {
+			enhancedOpts += fmt.Sprintf("\n\tworkspace: %s", workspace)
+		}
 	}
 
+	// skipFile is written here as well as exported as TI_SKIP_FILE_PATH. Maven and Gradle
+	// forked JVMs inherit the step environment, but Bazel runs each test with a clean
+	// environment and forwards only what .bazelrc names (JAVA_TOOL_OPTIONS), so under Bazel
+	// the agent never sees TI_SKIP_FILE_PATH. The config path rides in the -javaagent
+	// argument, so it reaches the agent whatever the build tool.
 	data := fmt.Sprintf(`outDir: %s
 	logLevel: 0
 	logConsole: false
 	writeTo: JSON
 	packageInference: true%s
-	filterFile: %s`, outDir, enhancedOpts, filterfilePath)
+	filterFile: %s
+	skipFile: %s`, outDir, enhancedOpts, filterfilePath, skipTestsFilePath)
 
 	log.Infof("Writing Java agent config file to %s", iniFile)
 	log.Debugf("Java agent config (%s):\n%s", iniFile, data)
@@ -937,7 +950,7 @@ func getPreCmd(workspace, tmpFilePath string, fs filesystem.FileSystem, log *log
 	envs["TI_FAILED_TESTS_FILE_PATH"] = failedTestsFilePath
 
 	// Java
-	iniFilePath, err := createJavaConfigFile(tmpFilePath, fs, log, filterFilePath, outDir, splitIdx, envs)
+	iniFilePath, err := createJavaConfigFile(workspace, tmpFilePath, fs, log, filterFilePath, skipTestsFilePath, outDir, splitIdx, envs)
 	if err != nil {
 		log.WithError(err).Errorln(fmt.Sprintf("could not create java agent config file in path %s", iniFilePath))
 		return "", "", "", "", err
