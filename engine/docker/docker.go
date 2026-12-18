@@ -374,6 +374,32 @@ func (e *Docker) Run(ctx context.Context, pipelineConfig *spec.PipelineConfig, s
 	}
 	// start the execution in go routine if it's a detach step and not drone
 	if !isDrone && step.Detach {
+		if onInspect := DetachedStartupInspect(ctx); onInspect != nil {
+			if err := e.startWithRetry(ctx, step.ID); err != nil {
+				return nil, errors.TrimExtraInfo(err)
+			}
+			inspectResult, err := e.client.ContainerInspect(ctx, step.ID, client.ContainerInspectOptions{})
+			if err == nil {
+				if inspectResult.Container.NetworkSettings == nil {
+					err = fmt.Errorf("detached container %s has no network settings", step.ID)
+				} else {
+					err = onInspect(inspectResult.Container.NetworkSettings.Ports)
+				}
+			}
+			if err != nil {
+				// No follower is launched on this path. Stop the started container so
+				// its published port is released; normal stage cleanup removes it.
+				if _, killErr := e.client.ContainerKill(ctx, step.ID, client.ContainerKillOptions{Signal: "9"}); killErr != nil {
+					logrus.WithContext(ctx).WithError(killErr).WithField("container", step.ID).
+						Warnln("failed to stop detached container after startup inspection failed")
+				}
+				return nil, errors.TrimExtraInfo(err)
+			}
+			runDetached(ctx, output, DetachedExit(ctx), func(ctx context.Context) {
+				e.followDetachedContainer(ctx, step.ID, pipelineConfig.TTY, output)
+			})
+			return &runtime.State{Exited: false}, nil
+		}
 		runDetached(ctx, output, DetachedExit(ctx), func(ctx context.Context) {
 			e.runDetachedContainer(ctx, step.ID, pipelineConfig.TTY, output)
 		})
@@ -421,6 +447,12 @@ func (e *Docker) runDetachedContainer(ctx context.Context, stepID string, tty bo
 	if err := e.startWithRetry(ctx, stepID); err != nil {
 		return // never started, so there is nothing to wait for
 	}
+	e.followDetachedContainer(ctx, stepID, tty, output)
+}
+
+// followDetachedContainer streams logs and waits for an already-started
+// container. Startup inspection callers use this to avoid starting it twice.
+func (e *Docker) followDetachedContainer(ctx context.Context, stepID string, tty bool, output io.Writer) {
 	if err := e.logs(ctx, stepID, tty, output, nil); err != nil {
 		logrus.WithContext(ctx).WithError(err).WithField("container", stepID).
 			Warnln("detached container is running without its logs being streamed")

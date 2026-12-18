@@ -15,6 +15,7 @@ import (
 
 	cerrdefs "github.com/containerd/errdefs"
 	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/network"
 	"github.com/moby/moby/client"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -27,9 +28,19 @@ type fakeContainerAPI struct {
 
 	logsErr  error
 	stopped  chan struct{} // closed when the "container" stops
+	creates  atomic.Int64
+	starts   atomic.Int64
+	kills    atomic.Int64
+	logs     atomic.Int64
 	waits    atomic.Int64
 	inspects atomic.Int64
 	running  atomic.Bool
+
+	createErr          error
+	startErr           error
+	killErr            error
+	ports              network.PortMap
+	nilNetworkSettings bool
 
 	// A dropped Docker connection: the first waitDrops waits fail at once and
 	// the first inspectDrops inspects fail, as when the daemon socket blips.
@@ -49,11 +60,26 @@ func (f *fakeContainerAPI) stop() {
 	close(f.stopped)
 }
 
+func (f *fakeContainerAPI) ContainerCreate(context.Context, client.ContainerCreateOptions) (client.ContainerCreateResult, error) {
+	f.creates.Add(1)
+	if f.createErr != nil {
+		return client.ContainerCreateResult{}, f.createErr
+	}
+	return client.ContainerCreateResult{ID: "step"}, nil
+}
+
 func (f *fakeContainerAPI) ContainerStart(context.Context, string, client.ContainerStartOptions) (client.ContainerStartResult, error) {
-	return client.ContainerStartResult{}, nil
+	f.starts.Add(1)
+	return client.ContainerStartResult{}, f.startErr
+}
+
+func (f *fakeContainerAPI) ContainerKill(context.Context, string, client.ContainerKillOptions) (client.ContainerKillResult, error) {
+	f.kills.Add(1)
+	return client.ContainerKillResult{}, f.killErr
 }
 
 func (f *fakeContainerAPI) ContainerLogs(context.Context, string, client.ContainerLogsOptions) (client.ContainerLogsResult, error) {
+	f.logs.Add(1)
 	if f.logsErr != nil {
 		return nil, f.logsErr
 	}
@@ -90,6 +116,9 @@ func (f *fakeContainerAPI) ContainerInspect(context.Context, string, client.Cont
 	}
 	var res client.ContainerInspectResult
 	res.Container.State = &container.State{Running: f.running.Load()}
+	if !f.nilNetworkSettings {
+		res.Container.NetworkSettings = &container.NetworkSettings{Ports: f.ports}
+	}
 	return res, nil
 }
 

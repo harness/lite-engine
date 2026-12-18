@@ -475,8 +475,12 @@ func executeStepHelper( //nolint:gocritic,gocyclo
 		defer cancel()
 	}
 
+	ctx, runRequest, startupOutputs := prepareDetachedStartupOutputs(ctx, r)
 	exited, outputs, envs, artifact, outputV2, telemetryData, optimizationState, err :=
-		run(ctx, f, r, wr, tiCfg)
+		run(ctx, f, runRequest, wr, tiCfg)
+	if startupOutputs != nil {
+		outputV2 = append(outputV2, startupOutputs()...)
+	}
 
 	if enableDebugLogs {
 		fields := logrus.Fields{
