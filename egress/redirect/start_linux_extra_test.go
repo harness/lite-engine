@@ -12,9 +12,12 @@ import (
 	"context"
 	"errors"
 	"net"
+	"os"
 	"os/exec"
+	"strconv"
 	"syscall"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -31,7 +34,17 @@ func standIn(t *testing.T) int {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
-	return cmd.Process.Pid
+	pid := cmd.Process.Pid
+	// Start returns once exec has begun, but the kernel fills in the new command
+	// line a moment later. Until then /proc/<pid>/cmdline is empty, so wait for it.
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if raw, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/cmdline"); err == nil && isSidecarArgs(raw) {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	return pid
 }
 
 func TestSyscallCredentialRejectsOutOfRangeIDs(t *testing.T) {
