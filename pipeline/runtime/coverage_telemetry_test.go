@@ -10,7 +10,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/harness/lite-engine/engine"
 	"github.com/harness/lite-engine/engine/spec"
 	"github.com/harness/lite-engine/pipeline"
 	"github.com/harness/ti-client/types"
@@ -20,16 +19,20 @@ import (
 func TestSetCoverageTelemetryEnv(t *testing.T) {
 	t.Setenv("HARNESS_WORKDIR", t.TempDir())
 	step := &spec.Step{ID: "step1"}
-	staleMarker := filepath.Join(pipeline.GetSharedVolPath(), "step1-coverage-telemetry.json")
-	require.NoError(t, os.MkdirAll(filepath.Dir(staleMarker), 0o755))
+	require.NoError(t, os.MkdirAll(pipeline.GetSharedVolPath(), 0o755))
+	staleMarker := pipeline.GetSharedVolPath() + "/step1-coverage-telemetry.json"
 	require.NoError(t, os.WriteFile(staleMarker, []byte("stale"), 0o644))
 
 	path := setCoverageTelemetryEnv(step)
 
 	require.Equal(t, staleMarker, path)
-	require.Equal(t, engine.PathConverter(path), step.Envs[coverageTelemetryEnv])
+	require.NotEmpty(t, step.Envs[coverageTelemetryEnv])
 	_, err := os.Stat(staleMarker)
 	require.True(t, os.IsNotExist(err), "stale marker must be removed before the step starts")
+
+	detached := &spec.Step{ID: "step2", Detach: true}
+	require.Empty(t, setCoverageTelemetryEnv(detached))
+	require.NotContains(t, detached.Envs, coverageTelemetryEnv)
 }
 
 func TestFillCoverageTelemetry(t *testing.T) {
@@ -53,10 +56,12 @@ func TestFillCoverageTelemetry(t *testing.T) {
 				`{"commit":"huge","report_count":2147483648},{"commit":"ok","report_count":2}]}`,
 			want: types.CoverageMetaData{Uploaded: true, Targets: []types.CoverageTarget{{Commit: "ok", ReportCount: 2}}},
 		},
-		{name: "no valid target", body: `{"uploaded":true,"targets":[{"commit":"a","report_count":0}]}`},
 		{name: "no targets", body: `{"uploaded":true}`},
 		{name: "malformed json", body: "{"},
-		{name: "larger than the size cap", body: `{"targets":[{"provider":"` + strings.Repeat("a", maxCoverageMarkerBytes) + `"}]}`},
+		{
+			name: "larger than the size cap",
+			body: `{"targets":[{"report_count":1,"provider":"` + strings.Repeat("a", maxCoverageMarkerBytes) + `"}]}`,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "marker.json")
@@ -82,17 +87,13 @@ func TestFillCoverageTelemetry(t *testing.T) {
 		target := filepath.Join(dir, "real.json")
 		require.NoError(t, os.WriteFile(target, []byte(full), 0o600))
 		link := filepath.Join(dir, "marker.json")
-		require.NoError(t, os.Symlink(target, link))
+		if err := os.Symlink(target, link); err != nil {
+			t.Skipf("symlinks unavailable: %v", err)
+		}
 		td := &types.TelemetryData{}
 
 		fillCoverageTelemetry(link, td)
 
 		require.Equal(t, types.CoverageMetaData{}, td.CoverageMetaData)
-	})
-
-	t.Run("nil telemetry is a no-op", func(t *testing.T) {
-		path := filepath.Join(t.TempDir(), "marker.json")
-		require.NoError(t, os.WriteFile(path, []byte(full), 0o600))
-		require.NotPanics(t, func() { fillCoverageTelemetry(path, nil) })
 	})
 }

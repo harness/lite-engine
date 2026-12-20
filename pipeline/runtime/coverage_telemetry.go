@@ -23,13 +23,11 @@ const (
 	maxCoverageMarkerBytes = 64 << 10
 )
 
-// The JSON keys must match the marker written by the harness CLI and hcli.
-type coverageTelemetryMarker struct {
-	Uploaded bool                   `json:"uploaded"`
-	Targets  []types.CoverageTarget `json:"targets"`
-}
-
+// Detached steps report no telemetry, so they get no marker that could be left behind.
 func setCoverageTelemetryEnv(step *spec.Step) string {
+	if step.Detach {
+		return ""
+	}
 	if step.Envs == nil {
 		step.Envs = map[string]string{}
 	}
@@ -42,7 +40,7 @@ func setCoverageTelemetryEnv(step *spec.Step) string {
 }
 
 func fillCoverageTelemetry(path string, telemetryData *types.TelemetryData) {
-	if telemetryData == nil {
+	if path == "" {
 		return
 	}
 	defer os.Remove(path) //nolint:errcheck
@@ -56,12 +54,17 @@ func fillCoverageTelemetry(path string, telemetryData *types.TelemetryData) {
 	}
 	defer f.Close()
 	data, err := io.ReadAll(io.LimitReader(f, maxCoverageMarkerBytes+1))
-	if err != nil || len(data) > maxCoverageMarkerBytes {
+	if err != nil {
 		logrus.WithError(err).WithField("path", path).Warnln("failed to read coverage telemetry marker")
 		return
 	}
+	if len(data) > maxCoverageMarkerBytes {
+		logrus.WithField("path", path).Warnln("coverage telemetry marker is larger than 64 KiB, ignoring it")
+		return
+	}
 
-	var m coverageTelemetryMarker
+	// The JSON keys must match the marker written by the harness CLI and hcli.
+	var m types.CoverageMetaData
 	if err := json.Unmarshal(data, &m); err != nil {
 		logrus.WithError(err).WithField("path", path).Warnln("failed to parse coverage telemetry marker")
 		return
