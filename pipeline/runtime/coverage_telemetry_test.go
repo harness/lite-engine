@@ -1,6 +1,7 @@
 // Copyright 2026 Harness Inc. All rights reserved.
-// Use of this source code is governed by the Polyform License
-// that can be found in the LICENSE file.
+// Use of this source code is governed by the PolyForm Free Trial 1.0.0 license
+// that can be found in the licenses directory at the root of this repository, also available at
+// https://polyformproject.org/wp-content/uploads/2020/05/PolyForm-Free-Trial-1.0.0.txt.
 
 package runtime
 
@@ -10,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/harness/lite-engine/engine"
 	"github.com/harness/lite-engine/engine/spec"
 	"github.com/harness/lite-engine/pipeline"
 	"github.com/harness/ti-client/types"
@@ -18,21 +20,26 @@ import (
 
 func TestSetCoverageTelemetryEnv(t *testing.T) {
 	t.Setenv("HARNESS_WORKDIR", t.TempDir())
-	step := &spec.Step{ID: "step1"}
-	require.NoError(t, os.MkdirAll(pipeline.GetSharedVolPath(), 0o755))
-	staleMarker := pipeline.GetSharedVolPath() + "/step1-coverage-telemetry.json"
-	require.NoError(t, os.WriteFile(staleMarker, []byte("stale"), 0o644))
 
-	path := setCoverageTelemetryEnv(step)
+	t.Run("removes a stale marker and sets the env", func(t *testing.T) {
+		step := &spec.Step{ID: "step1"}
+		require.NoError(t, os.MkdirAll(pipeline.GetSharedVolPath(), 0o755))
+		staleMarker := pipeline.GetSharedVolPath() + "/step1-coverage-telemetry.json"
+		require.NoError(t, os.WriteFile(staleMarker, []byte("stale"), 0o644))
 
-	require.Equal(t, staleMarker, path)
-	require.NotEmpty(t, step.Envs[coverageTelemetryEnv])
-	_, err := os.Stat(staleMarker)
-	require.True(t, os.IsNotExist(err), "stale marker must be removed before the step starts")
+		path := setCoverageTelemetryEnv(step)
 
-	detached := &spec.Step{ID: "step2", Detach: true}
-	require.Empty(t, setCoverageTelemetryEnv(detached))
-	require.NotContains(t, detached.Envs, coverageTelemetryEnv)
+		require.Equal(t, staleMarker, path)
+		require.Equal(t, engine.PathConverter(staleMarker), step.Envs[coverageTelemetryEnv])
+		_, err := os.Stat(staleMarker)
+		require.True(t, os.IsNotExist(err), "stale marker must be removed before the step starts")
+	})
+
+	t.Run("detached steps get no marker", func(t *testing.T) {
+		step := &spec.Step{ID: "step2", Detach: true}
+		require.Empty(t, setCoverageTelemetryEnv(step))
+		require.NotContains(t, step.Envs, coverageTelemetryEnv)
+	})
 }
 
 func TestFillCoverageTelemetry(t *testing.T) {
@@ -55,6 +62,11 @@ func TestFillCoverageTelemetry(t *testing.T) {
 			body: `{"uploaded":true,"targets":[{"commit":"zero","report_count":0},{"commit":"neg","report_count":-1},` +
 				`{"commit":"huge","report_count":2147483648},{"commit":"ok","report_count":2}]}`,
 			want: types.CoverageMetaData{Uploaded: true, Targets: []types.CoverageTarget{{Commit: "ok", ReportCount: 2}}},
+		},
+		{
+			name: "marker uploaded flag is not trusted",
+			body: `{"uploaded":false,"targets":[{"commit":"ok","report_count":1}]}`,
+			want: types.CoverageMetaData{Uploaded: true, Targets: []types.CoverageTarget{{Commit: "ok", ReportCount: 1}}},
 		},
 		{name: "no targets", body: `{"uploaded":true}`},
 		{name: "malformed json", body: "{"},

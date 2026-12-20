@@ -184,7 +184,6 @@ func executeRunStep(ctx context.Context, f RunFunc, r *api.StartStepRequest, out
 		stepType = common.StepTypeRun
 	}
 	optimizationState = savings.ParseAndUploadSavings(ctx, r.WorkingDir, log, step.Name, checkStepSuccess(exited, err), timeTakenMs, tiConfig, step.Envs, telemetryData, stepType)
-
 	fillCoverageTelemetry(coverageMarker, telemetryData)
 
 	// only for git-clone-step
