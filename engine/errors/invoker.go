@@ -16,8 +16,8 @@ import (
 	"github.com/sirupsen/logrus"
 )
 
-// EvaluationResult mirrors the JSON response from `hcli errors evaluate`.
-// Field tags use snake_case to match hcli's JSON output format.
+// EvaluationResult mirrors the JSON response from `harness execute error:evaluate`.
+// Field tags use snake_case to match the Harness CLI's JSON output format.
 type EvaluationResult struct {
 	Matched     bool   `json:"matched"`
 	Category    string `json:"category,omitempty"`
@@ -30,24 +30,33 @@ type EvaluationResult struct {
 	Error       string `json:"error,omitempty"`
 }
 
-// InvokeHcliEvaluate runs `hcli errors evaluate` as a subprocess and parses its JSON output.
-// Returns nil result (not an error) when no rule matched and hcli did not time out.
+// InvokeHcliEvaluate runs `harness execute error:evaluate` and falls back to `hcli errors evaluate`
+// when the Harness CLI is unavailable. It parses the subprocess JSON output.
+// Returns nil result (not an error) when no rule matched and the CLI did not time out.
 // The ctx deadline is propagated to the subprocess via exec.CommandContext.
 func InvokeHcliEvaluate(ctx context.Context, yamlPath, cacheDir, stdoutPath, stderrPath string,
 	exitCode int, stepID, stageID, pipelineID string) (*EvaluationResult, error) {
-	cmdArgs := []string{
-		"errors", "evaluate",
-		"--yaml-path=" + yamlPath,
-		"--cache-dir=" + cacheDir,
-		"--stdout-path=" + stdoutPath,
-		"--stderr-path=" + stderrPath,
-		"--exit-code=" + strconv.Itoa(exitCode),
-		"--step-id=" + stepID,
-		"--stage-id=" + stageID,
-		"--pipeline-id=" + pipelineID,
+	binary := "harness"
+	commandName := "harness execute error:evaluate"
+	subcmd := []string{"execute", "error:evaluate"}
+	if _, err := exec.LookPath(binary); err != nil {
+		binary = "hcli"
+		commandName = "hcli errors evaluate"
+		subcmd = []string{"errors", "evaluate"}
 	}
 
-	cmd := exec.CommandContext(ctx, "hcli", cmdArgs...)
+	cmdArgs := append(subcmd,
+		"--yaml-path="+yamlPath,
+		"--cache-dir="+cacheDir,
+		"--stdout-path="+stdoutPath,
+		"--stderr-path="+stderrPath,
+		"--exit-code="+strconv.Itoa(exitCode),
+		"--step-id="+stepID,
+		"--stage-id="+stageID,
+		"--pipeline-id="+pipelineID,
+	)
+
+	cmd := exec.CommandContext(ctx, binary, cmdArgs...)
 	var stderrBuf bytes.Buffer
 	cmd.Stderr = &stderrBuf
 
@@ -56,16 +65,16 @@ func InvokeHcliEvaluate(ctx context.Context, yamlPath, cacheDir, stdoutPath, std
 		if ctx.Err() != nil {
 			logrus.WithFields(logrus.Fields{
 				"step_id": stepID,
-			}).Warnln("hcli evaluate timed out")
-			return nil, fmt.Errorf("hcli evaluate timed out: %w", ctx.Err())
+			}).Warnln(commandName + " timed out")
+			return nil, fmt.Errorf("%s timed out: %w", commandName, ctx.Err())
 		}
 		stderrStr := strings.TrimSpace(stderrBuf.String())
 		logrus.WithFields(logrus.Fields{
 			"step_id": stepID,
 			"error":   err,
 			"stderr":  stderrStr,
-		}).Warnln("hcli evaluate command failed")
-		return nil, fmt.Errorf("hcli evaluate failed: %w (stderr: %s)", err, stderrStr)
+		}).Warnln(commandName + " command failed")
+		return nil, fmt.Errorf("%s failed: %w (stderr: %s)", commandName, err, stderrStr)
 	}
 
 	var result EvaluationResult
@@ -74,12 +83,12 @@ func InvokeHcliEvaluate(ctx context.Context, yamlPath, cacheDir, stdoutPath, std
 			"step_id":    stepID,
 			"raw_output": strings.TrimSpace(string(output)),
 			"stderr":     strings.TrimSpace(stderrBuf.String()),
-		}).Warnln("hcli returned non-JSON output")
-		return nil, fmt.Errorf("failed to parse hcli evaluate output: %w", err)
+		}).Warnln(commandName + " returned non-JSON output")
+		return nil, fmt.Errorf("failed to parse %s output: %w", commandName, err)
 	}
 
 	if result.Error != "" {
-		return nil, fmt.Errorf("hcli evaluate error: %s", result.Error)
+		return nil, fmt.Errorf("%s error: %s", commandName, result.Error)
 	}
 
 	if !result.Matched && !result.TimedOut {
