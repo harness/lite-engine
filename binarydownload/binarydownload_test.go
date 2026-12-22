@@ -7,6 +7,7 @@ package binarydownload
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -67,8 +68,21 @@ var testProxy = &proxyRecorder{}
 // resolution bypasses the proxy for loopback and localhost targets.
 func TestMain(m *testing.M) {
 	srv := httptest.NewServer(testProxy)
-	os.Setenv("HTTP_PROXY", srv.URL)
-	os.Setenv("HTTPS_PROXY", srv.URL)
+	// Clear ambient proxy settings so the result does not depend on the host
+	// environment: a NO_PROXY match would bypass the test proxy and hang until
+	// the dial timeout, and a lowercase http_proxy would override the proxy.
+	for _, name := range []string{"NO_PROXY", "no_proxy", "http_proxy", "https_proxy"} {
+		if err := os.Unsetenv(name); err != nil {
+			fmt.Fprintf(os.Stderr, "unset %s: %v\n", name, err)
+			os.Exit(1)
+		}
+	}
+	for _, name := range []string{"HTTP_PROXY", "HTTPS_PROXY"} {
+		if err := os.Setenv(name, srv.URL); err != nil {
+			fmt.Fprintf(os.Stderr, "set %s: %v\n", name, err)
+			os.Exit(1)
+		}
+	}
 	code := m.Run()
 	srv.Close()
 	os.Exit(code)
