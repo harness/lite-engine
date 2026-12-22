@@ -22,7 +22,6 @@ import (
 	"time"
 
 	"github.com/harness/lite-engine/api"
-	"github.com/harness/lite-engine/egress/redirect"
 	"github.com/harness/lite-engine/logger"
 	"github.com/klauspost/compress/zstd"
 )
@@ -103,17 +102,22 @@ func download(ctx context.Context, urls []string, dest string, compressed bool) 
 		return "", err
 	}
 
+	// Honor HTTP(S)_PROXY/NO_PROXY so downloads work on egress-controlled VMs
+	// that route outbound traffic through an explicit proxy. The transport is
+	// deliberately not exempted from the egress sidecar redirect (no
+	// redirect.Apply / redirect.DialControl): binary downloads are not
+	// control-plane traffic, so under the sidecar they must be redirected
+	// through it like step traffic.
 	transport := &http.Transport{
+		Proxy: http.ProxyFromEnvironment,
 		DialContext: (&net.Dialer{
 			Timeout:   dialTimeout,
 			KeepAlive: dialKeepAlive,
-			Control:   redirect.DialControl,
 		}).DialContext,
 		TLSHandshakeTimeout:   tlsHandshakeTimeout,
 		ResponseHeaderTimeout: responseHeaderTimeout,
 		ExpectContinueTimeout: expectContinueTimeout,
 	}
-	redirect.Apply(transport)
 	client := &http.Client{
 		Timeout:   downloadTimeout, // overall budget for large binaries
 		Transport: transport,

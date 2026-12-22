@@ -13,11 +13,66 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
 	"github.com/klauspost/compress/zstd"
 )
+
+// proxyRecorder is the test proxy: it answers plain GETs with binary content
+// and records CONNECT targets before closing the tunnel, so tests can assert a
+// request was routed through the proxy without needing a real upstream.
+type proxyRecorder struct {
+	mu          sync.Mutex
+	gets        int
+	connectHost string
+}
+
+func (p *proxyRecorder) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if r.Method == http.MethodConnect {
+		p.connectHost = r.Host
+		if hj, ok := w.(http.Hijacker); ok {
+			if conn, _, err := hj.Hijack(); err == nil {
+				_ = conn.Close()
+			}
+		}
+		return
+	}
+	p.gets++
+	_, _ = w.Write([]byte("binary-content"))
+}
+
+func (p *proxyRecorder) reset() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.gets = 0
+	p.connectHost = ""
+}
+
+func (p *proxyRecorder) state() (gets int, connectHost string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.gets, p.connectHost
+}
+
+var testProxy = &proxyRecorder{}
+
+// TestMain points HTTP(S)_PROXY at the test proxy before any test runs.
+// http.ProxyFromEnvironment caches the environment on its first call in the
+// process, so setting it later (e.g. via t.Setenv) would have no effect.
+// Tests that hit loopback httptest servers are unaffected: Go's proxy
+// resolution bypasses the proxy for loopback and localhost targets.
+func TestMain(m *testing.M) {
+	srv := httptest.NewServer(testProxy)
+	os.Setenv("HTTP_PROXY", srv.URL)
+	os.Setenv("HTTPS_PROXY", srv.URL)
+	code := m.Run()
+	srv.Close()
+	os.Exit(code)
+}
 
 // TestDownloadUncompressed downloads a plain binary from a local test server
 // and asserts it is present, has correct content, and is executable.
@@ -222,6 +277,50 @@ func TestBuildURL(t *testing.T) {
 				t.Fatalf("buildURL(%q, %q) = %q, want %q", tc.template, tc.release, got, tc.want)
 			}
 		})
+	}
+}
+
+// TestDownloadHonorsHTTPProxyEnv routes a download through the proxy named by
+// HTTP_PROXY. The target is TEST-NET-1 (192.0.2.0/24), which is unreachable
+// directly, so success proves the request went via the proxy.
+func TestDownloadHonorsHTTPProxyEnv(t *testing.T) {
+	testProxy.reset()
+
+	dest := filepath.Join(t.TempDir(), "plugin")
+	got, err := download(context.Background(), []string{"http://192.0.2.1/plugin"}, dest, false)
+	if err != nil {
+		t.Fatalf("download via proxy failed: %v", err)
+	}
+	if got != dest {
+		t.Fatalf("expected path %s, got %s", dest, got)
+	}
+	if gets, _ := testProxy.state(); gets != 1 {
+		t.Fatalf("expected 1 request at the proxy, got %d", gets)
+	}
+	data, err := os.ReadFile(dest)
+	if err != nil {
+		t.Fatalf("read dest: %v", err)
+	}
+	if !bytes.Equal(data, []byte("binary-content")) {
+		t.Fatalf("content mismatch: got %q", data)
+	}
+	assertExecutable(t, dest)
+}
+
+// TestDownloadHonorsHTTPSProxyEnv asserts an HTTPS download issues CONNECT to
+// the proxy named by HTTPS_PROXY instead of dialing the unreachable target
+// directly. The proxy closes the tunnel, so the download fails; the assertion
+// is on the CONNECT request the proxy received.
+func TestDownloadHonorsHTTPSProxyEnv(t *testing.T) {
+	testProxy.reset()
+
+	dest := filepath.Join(t.TempDir(), "plugin")
+	_, err := download(context.Background(), []string{"https://192.0.2.1/plugin"}, dest, false)
+	if err == nil {
+		t.Fatal("expected download to fail when the proxy closes the CONNECT tunnel")
+	}
+	if _, host := testProxy.state(); host != "192.0.2.1:443" {
+		t.Fatalf("expected CONNECT 192.0.2.1:443 at the proxy, got %q", host)
 	}
 }
 
