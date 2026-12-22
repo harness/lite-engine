@@ -73,6 +73,33 @@ func TestParseSavings_NoBuildDir(t *testing.T) {
 	assert.Equal(t, fmt.Errorf("no profiles present"), err)
 }
 
+func TestReportPathPattern(t *testing.T) {
+	tests := []struct {
+		name      string
+		workspace string
+		want      string
+	}{
+		{
+			name:      "Linux workspace",
+			workspace: "/harness/workspace",
+			want:      "/harness/workspace/**/build/reports/profile/*.html",
+		},
+		{
+			name:      "Windows workspace",
+			workspace: `C:\harness\workspace`,
+			want:      "C:/harness/workspace/**/build/reports/profile/*.html",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := reportPathPattern(tt.workspace); got != tt.want {
+				t.Fatalf("reportPathPattern(%q) = %q, want %q", tt.workspace, got, tt.want)
+			}
+		})
+	}
+}
+
 func TestParseGradleVerseTimeMs(t *testing.T) {
 	timeMap := map[string]int64{
 		"1d2h4m6.123s": 93846123,

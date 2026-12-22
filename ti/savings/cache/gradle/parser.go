@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/harness/ti-client/types"
@@ -82,8 +83,12 @@ func readHTMLFromFile(filePath string) (*html.Node, error) {
 	return doc, nil
 }
 
+func reportPathPattern(workspace string) string {
+	return strings.ReplaceAll(filepath.Join(workspace, gradleProfilePathRegex), `\`, "/")
+}
+
 func getProfileFiles(workspace string, log *logrus.Logger) ([]string, error) {
-	path := fmt.Sprintf("%s/%s", workspace, gradleProfilePathRegex)
+	path := reportPathPattern(workspace)
 	files, err := zglob.Glob(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {

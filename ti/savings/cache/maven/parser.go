@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/harness/ti-client/types"
 	"github.com/harness/ti-client/types/cache/maven"
@@ -17,7 +18,6 @@ import (
 
 const (
 	mavenReportPathRegex = "**/target/maven-incremental/*.xml"
-	tmpFilePath          = "/tmp/maven-cache-marker"
 	markerFilePerm       = 0600
 	markerDirPerm        = 0755
 )
@@ -28,7 +28,7 @@ func ParseSavings(workspace string, log *logrus.Logger) (types.IntelligenceExecu
 
 	fmt.Println("Parsing Maven cache savings...")
 	// Find all XML files in any maven-incremental directory recursively using mavenReportPathRegex
-	path := fmt.Sprintf("%s/%s", workspace, mavenReportPathRegex)
+	path := reportPathPattern(workspace)
 	files, err := zglob.Glob(path)
 	if err != nil {
 		return cacheState, nil, fmt.Errorf("failed to find cache reports: %w", err)
@@ -41,7 +41,7 @@ func ParseSavings(workspace string, log *logrus.Logger) (types.IntelligenceExecu
 	processedFiles := 0
 
 	for _, file := range files {
-		markerPath := markerFilePath(tmpFilePath, file)
+		markerPath := markerFilePath(markerDirPath(), file)
 		if markerExists(markerPath) {
 			continue
 		}
@@ -94,6 +94,14 @@ func parseXMLReport(filePath string) (*maven.CacheReport, error) {
 	}
 
 	return &report, nil
+}
+
+func reportPathPattern(workspace string) string {
+	return strings.ReplaceAll(filepath.Join(workspace, mavenReportPathRegex), `\`, "/")
+}
+
+func markerDirPath() string {
+	return filepath.Join(os.TempDir(), "maven-cache-marker")
 }
 
 // markerFilePath generates a marker file path for a given report file
