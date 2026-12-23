@@ -35,10 +35,10 @@ type detachedStartupOutputState struct {
 // outputs and installs the synchronous Docker inspection callback. The returned
 // request is a copy, so resolving a port never mutates the caller's request.
 func prepareDetachedStartupOutputs(ctx context.Context, r *api.StartStepRequest) (
-	context.Context, *api.StartStepRequest, func() []*api.OutputV2,
+	context.Context, *api.StartStepRequest, func() []*api.OutputV2, error,
 ) {
 	if !r.Detach || r.Image == "" || r.LogDrone || len(r.Outputs) == 0 {
-		return ctx, r, nil
+		return ctx, r, nil, nil
 	}
 
 	dynamicPorts := make(map[network.Port]struct{})
@@ -61,12 +61,11 @@ func prepareDetachedStartupOutputs(ctx context.Context, r *api.StartStepRequest)
 		}
 		port, err := network.ParsePort(strings.TrimPrefix(output.Value, detachedDockerPortOutputPrefix))
 		if err != nil {
-			ordinary = append(ordinary, output)
-			continue
+			return ctx, r, nil, fmt.Errorf("invalid reserved Docker port output %q: %w", output.Value, err)
 		}
 		if _, ok := dynamicPorts[port]; !ok {
-			ordinary = append(ordinary, output)
-			continue
+			return ctx, r, nil, fmt.Errorf(
+				"reserved Docker port output %q does not match a dynamically published container port", output.Value)
 		}
 		state.declarations = append(state.declarations, detachedStartupOutput{
 			declaration:   output,
@@ -74,13 +73,13 @@ func prepareDetachedStartupOutputs(ctx context.Context, r *api.StartStepRequest)
 		})
 	}
 	if len(state.declarations) == 0 {
-		return ctx, r, nil
+		return ctx, r, nil, nil
 	}
 
 	requestCopy := *r
 	requestCopy.Outputs = ordinary
 	ctx = docker.WithDetachedStartupInspect(ctx, state.inspect)
-	return ctx, &requestCopy, state.outputs
+	return ctx, &requestCopy, state.outputs, nil
 }
 
 func (s *detachedStartupOutputState) inspect(ports network.PortMap) error {

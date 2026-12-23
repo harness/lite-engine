@@ -23,6 +23,16 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+const (
+	detachedStartupTestCacheID              = "cache"
+	detachedStartupTestImage                = "example/cache"
+	detachedStartupTestContainerPort        = "8082/tcp"
+	detachedStartupTestPortDeclaration      = "docker-port:8082/tcp"
+	detachedStartupTestPortKey              = "PORT"
+	detachedStartupTestSource               = "SOURCE"
+	detachedStartupTestInvalidHostPortError = "invalid published host port"
+)
+
 type detachedTestWriter struct {
 	closed atomic.Int64
 }
@@ -37,17 +47,18 @@ func (w *detachedTestWriter) Close() error {
 func (*detachedTestWriter) Error() error { return nil }
 
 func TestPrepareDetachedStartupOutputsPartitionsWithoutMutatingRequest(t *testing.T) {
-	ordinary := &api.OutputV2{Key: "ORDINARY", Value: "SOURCE", Type: api.OutputTypeString}
+	ordinary := &api.OutputV2{Key: "ORDINARY", Value: detachedStartupTestSource, Type: api.OutputTypeString}
 	startup := &api.OutputV2{Key: "HARNESS_BUILD_CACHE_PORT", Value: "docker-port:8082", Type: api.OutputTypeString}
 	request := &api.StartStepRequest{
 		Detach:       true,
-		Image:        "example/cache",
-		PortBindings: map[string]string{"0": "8082/tcp"},
+		Image:        detachedStartupTestImage,
+		PortBindings: map[string]string{"0": detachedStartupTestContainerPort},
 		Outputs:      []*api.OutputV2{ordinary, startup},
 	}
 
-	ctx, prepared, resolve := prepareDetachedStartupOutputs(context.Background(), request)
+	ctx, prepared, resolve, err := prepareDetachedStartupOutputs(context.Background(), request)
 
+	require.NoError(t, err)
 	require.NotNil(t, resolve)
 	assert.NotSame(t, request, prepared)
 	assert.Equal(t, []*api.OutputV2{ordinary}, prepared.Outputs)
@@ -56,7 +67,7 @@ func TestPrepareDetachedStartupOutputsPartitionsWithoutMutatingRequest(t *testin
 	assert.Empty(t, resolve(), "no output is available before Docker inspection")
 	onInspect := docker.DetachedStartupInspect(ctx)
 	require.NotNil(t, onInspect)
-	port := network.MustParsePort("8082/tcp")
+	port := network.MustParsePort(detachedStartupTestContainerPort)
 	require.NoError(t, onInspect(network.PortMap{
 		port: {{HostIP: netip.MustParseAddr("0.0.0.0"), HostPort: "32768"}, {HostIP: netip.MustParseAddr("::"), HostPort: "32768"}},
 	}))
@@ -74,7 +85,7 @@ func TestPrepareDetachedStartupOutputsPartitionsWithoutMutatingRequest(t *testin
 
 func TestPrepareDetachedStartupOutputsOptsOut(t *testing.T) {
 	startupOutput := func() *api.OutputV2 {
-		return &api.OutputV2{Key: "PORT", Value: "docker-port:8082/tcp", Type: api.OutputTypeString}
+		return &api.OutputV2{Key: detachedStartupTestPortKey, Value: detachedStartupTestPortDeclaration, Type: api.OutputTypeString}
 	}
 	for _, tc := range []struct {
 		name       string
@@ -85,18 +96,6 @@ func TestPrepareDetachedStartupOutputsOptsOut(t *testing.T) {
 		{name: "host process", mutate: func(r *api.StartStepRequest) { r.Image = "" }},
 		{name: "drone logging", mutate: func(r *api.StartStepRequest) { r.LogDrone = true }},
 		{name: "no outputs", mutate: func(r *api.StartStepRequest) { r.Outputs = nil }},
-		{name: "static host binding", mutate: func(r *api.StartStepRequest) {
-			r.PortBindings = map[string]string{"18082": "8082/tcp"}
-		}},
-		{name: "port without dynamic binding", mutate: func(r *api.StartStepRequest) {
-			r.Outputs[0].Value = "docker-port:9090/tcp"
-		}, wantOutput: "docker-port:9090/tcp"},
-		{name: "malformed declaration remains ordinary", mutate: func(r *api.StartStepRequest) {
-			r.Outputs[0].Value = "docker-port:not-a-port"
-		}, wantOutput: "docker-port:not-a-port"},
-		{name: "malformed binding", mutate: func(r *api.StartStepRequest) {
-			r.PortBindings = map[string]string{"0": "not-a-port"}
-		}},
 		{name: "ordinary output", mutate: func(r *api.StartStepRequest) {
 			r.Outputs[0].Value = "SOURCE_ENV"
 		}, wantOutput: "SOURCE_ENV"},
@@ -104,12 +103,12 @@ func TestPrepareDetachedStartupOutputsOptsOut(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			request := &api.StartStepRequest{
 				Detach:       true,
-				Image:        "example/cache",
-				PortBindings: map[string]string{"0": "8082/tcp"},
+				Image:        detachedStartupTestImage,
+				PortBindings: map[string]string{"0": detachedStartupTestContainerPort},
 				Outputs:      []*api.OutputV2{startupOutput()},
 			}
 			tc.mutate(request)
-			originalValue := "docker-port:8082/tcp"
+			originalValue := detachedStartupTestPortDeclaration
 			if tc.wantOutput != "" {
 				originalValue = tc.wantOutput
 			}
@@ -117,8 +116,9 @@ func TestPrepareDetachedStartupOutputsOptsOut(t *testing.T) {
 				originalValue = request.Outputs[0].Value
 			}
 
-			ctx, prepared, resolve := prepareDetachedStartupOutputs(context.Background(), request)
+			ctx, prepared, resolve, err := prepareDetachedStartupOutputs(context.Background(), request)
 
+			require.NoError(t, err)
 			assert.Nil(t, resolve)
 			assert.Same(t, request, prepared)
 			assert.Nil(t, docker.DetachedStartupInspect(ctx))
@@ -129,18 +129,53 @@ func TestPrepareDetachedStartupOutputsOptsOut(t *testing.T) {
 	}
 }
 
+func TestPrepareDetachedStartupOutputsRejectsInvalidReservedDeclarations(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		value        string
+		portBindings map[string]string
+		wantError    string
+	}{
+		{name: "malformed declaration", value: "docker-port:not-a-port",
+			portBindings: map[string]string{"0": detachedStartupTestContainerPort}, wantError: "invalid reserved Docker port output"},
+		{name: "port without dynamic binding", value: "docker-port:9090/tcp",
+			portBindings: map[string]string{"0": detachedStartupTestContainerPort}, wantError: "does not match a dynamically published container port"},
+		{name: "static host binding", value: detachedStartupTestPortDeclaration,
+			portBindings: map[string]string{"18082": detachedStartupTestContainerPort}, wantError: "does not match a dynamically published container port"},
+		{name: "malformed binding", value: detachedStartupTestPortDeclaration,
+			portBindings: map[string]string{"0": "not-a-port"}, wantError: "does not match a dynamically published container port"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			request := &api.StartStepRequest{
+				Detach: true, Image: detachedStartupTestImage, PortBindings: tc.portBindings,
+				Outputs: []*api.OutputV2{{Key: detachedStartupTestPortKey, Value: tc.value}},
+			}
+
+			ctx, prepared, resolve, err := prepareDetachedStartupOutputs(context.Background(), request)
+
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tc.wantError)
+			assert.Same(t, request, prepared)
+			assert.Nil(t, resolve)
+			assert.Nil(t, docker.DetachedStartupInspect(ctx))
+			assert.Equal(t, tc.value, request.Outputs[0].Value)
+		})
+	}
+}
+
 func TestPrepareDetachedStartupOutputsAcceptsEmptyDynamicHostPort(t *testing.T) {
 	request := &api.StartStepRequest{
-		Detach: true, Image: "example/cache", PortBindings: map[string]string{"": "8082/tcp"},
-		Outputs: []*api.OutputV2{{Key: "PORT", Value: "docker-port:8082/tcp"}},
+		Detach: true, Image: detachedStartupTestImage, PortBindings: map[string]string{"": detachedStartupTestContainerPort},
+		Outputs: []*api.OutputV2{{Key: detachedStartupTestPortKey, Value: detachedStartupTestPortDeclaration}},
 	}
-	_, prepared, resolve := prepareDetachedStartupOutputs(context.Background(), request)
+	_, prepared, resolve, err := prepareDetachedStartupOutputs(context.Background(), request)
+	require.NoError(t, err)
 	assert.NotNil(t, resolve)
 	assert.Empty(t, prepared.Outputs)
 }
 
 func TestResolvePublishedHostPortValidation(t *testing.T) {
-	port := network.MustParsePort("8082/tcp")
+	port := network.MustParsePort(detachedStartupTestContainerPort)
 	for _, tc := range []struct {
 		name     string
 		bindings []network.PortBinding
@@ -148,11 +183,11 @@ func TestResolvePublishedHostPortValidation(t *testing.T) {
 		wantErr  string
 	}{
 		{name: "missing", wantErr: "no published host port"},
-		{name: "empty", bindings: []network.PortBinding{{HostPort: ""}}, wantErr: "invalid published host port"},
-		{name: "zero", bindings: []network.PortBinding{{HostPort: "0"}}, wantErr: "invalid published host port"},
-		{name: "negative", bindings: []network.PortBinding{{HostPort: "-1"}}, wantErr: "invalid published host port"},
-		{name: "too large", bindings: []network.PortBinding{{HostPort: "65536"}}, wantErr: "invalid published host port"},
-		{name: "not numeric", bindings: []network.PortBinding{{HostPort: "abc"}}, wantErr: "invalid published host port"},
+		{name: "empty", bindings: []network.PortBinding{{HostPort: ""}}, wantErr: detachedStartupTestInvalidHostPortError},
+		{name: "zero", bindings: []network.PortBinding{{HostPort: "0"}}, wantErr: detachedStartupTestInvalidHostPortError},
+		{name: "negative", bindings: []network.PortBinding{{HostPort: "-1"}}, wantErr: detachedStartupTestInvalidHostPortError},
+		{name: "too large", bindings: []network.PortBinding{{HostPort: "65536"}}, wantErr: detachedStartupTestInvalidHostPortError},
+		{name: "not numeric", bindings: []network.PortBinding{{HostPort: "abc"}}, wantErr: detachedStartupTestInvalidHostPortError},
 		{name: "ambiguous", bindings: []network.PortBinding{{HostPort: "32768"}, {HostPort: "32769"}},
 			wantErr: "ambiguous published host ports"},
 		{name: "ipv4 and ipv6 agree", bindings: []network.PortBinding{
@@ -178,19 +213,21 @@ func TestExecuteStepHelperDetachedStartupOutputReachesVMResponse(t *testing.T) {
 	t.Setenv("HARNESS_WORKDIR", workDir)
 	require.NoError(t, os.MkdirAll(pipeline.GetSharedVolPath(), 0o700))
 	request := &api.StartStepRequest{
-		ID: "cache", Kind: api.Run, Detach: true, Image: "example/cache", Envs: map[string]string{},
-		PortBindings: map[string]string{"0": "8082/tcp"},
-		Outputs:      []*api.OutputV2{{Key: "HARNESS_BUILD_CACHE_PORT", Value: "docker-port:8082/tcp", Type: api.OutputTypeString}},
+		ID: detachedStartupTestCacheID, Kind: api.Run, Detach: true, Image: detachedStartupTestImage, Envs: map[string]string{},
+		PortBindings: map[string]string{"0": detachedStartupTestContainerPort},
+		Outputs:      []*api.OutputV2{{Key: "HARNESS_BUILD_CACHE_PORT", Value: detachedStartupTestPortDeclaration, Type: api.OutputTypeString}},
 	}
 	writer := &detachedTestWriter{}
 	run := func(ctx context.Context, _ *spec.Step, _ io.Writer, _, _ bool) (*drone.State, error) {
 		onInspect := docker.DetachedStartupInspect(ctx)
 		require.NotNil(t, onInspect)
-		port := network.MustParsePort("8082/tcp")
+		port := network.MustParsePort(detachedStartupTestContainerPort)
 		require.NoError(t, onInspect(network.PortMap{port: {{HostPort: "32768"}}}))
 		return &drone.State{Exited: false}, nil
 	}
 
+	// Only state and startup outputs are relevant to this assertion path.
+	//nolint:dogsled
 	state, _, _, _, outputs, _, _, err := executeStepHelper(
 		context.Background(), request, run, writer, newTestTiConfig(), false, false,
 	)
@@ -202,7 +239,7 @@ func TestExecuteStepHelperDetachedStartupOutputReachesVMResponse(t *testing.T) {
 	assert.Equal(t, "HARNESS_BUILD_CACHE_PORT", outputs[0].Key)
 	assert.Equal(t, "32768", outputs[0].Value)
 	assert.Len(t, request.Outputs, 1)
-	assert.Equal(t, "docker-port:8082/tcp", request.Outputs[0].Value)
+	assert.Equal(t, detachedStartupTestPortDeclaration, request.Outputs[0].Value)
 	assert.Zero(t, writer.closed.Load(), "the detached follower owns log closure after a successful handoff")
 
 	poll := convertStatus(StepStatus{Status: Complete, State: state, OutputV2: outputs})
@@ -213,14 +250,42 @@ func TestExecuteStepHelperDetachedStartupOutputReachesVMResponse(t *testing.T) {
 	assert.Equal(t, "32768", response.Outputs[0].Value)
 }
 
+func TestExecuteStepHelperRejectsMalformedDetachedStartupDeclaration(t *testing.T) {
+	workDir := t.TempDir()
+	t.Setenv("HARNESS_WORKDIR", workDir)
+	require.NoError(t, os.MkdirAll(pipeline.GetSharedVolPath(), 0o700))
+	request := &api.StartStepRequest{
+		ID: detachedStartupTestCacheID, Kind: api.Run, Detach: true, Image: detachedStartupTestImage, Envs: map[string]string{},
+		PortBindings: map[string]string{"0": detachedStartupTestContainerPort},
+		Outputs:      []*api.OutputV2{{Key: detachedStartupTestPortKey, Value: "docker-port:not-a-port"}},
+	}
+	writer := &detachedTestWriter{}
+	run := func(context.Context, *spec.Step, io.Writer, bool, bool) (*drone.State, error) {
+		t.Fatal("Docker must not run for an invalid startup declaration")
+		return nil, nil
+	}
+
+	// Only state and startup outputs are relevant to this assertion path.
+	//nolint:dogsled
+	state, _, _, _, outputs, _, _, err := executeStepHelper(
+		context.Background(), request, run, writer, newTestTiConfig(), false, false,
+	)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "invalid reserved Docker port output")
+	assert.Nil(t, state)
+	assert.Empty(t, outputs)
+	assert.Equal(t, int64(1), writer.closed.Load())
+}
+
 func TestExecuteStepHelperDetachedStartupFailureClosesLogsAndFinishesTracking(t *testing.T) {
 	workDir := t.TempDir()
 	t.Setenv("HARNESS_WORKDIR", workDir)
 	require.NoError(t, os.MkdirAll(pipeline.GetSharedVolPath(), 0o700))
 	request := &api.StartStepRequest{
-		ID: "cache", Kind: api.Run, Detach: true, Image: "example/cache", Envs: map[string]string{},
-		PortBindings: map[string]string{"0": "8082/tcp"},
-		Outputs:      []*api.OutputV2{{Key: "PORT", Value: "docker-port:8082/tcp"}},
+		ID: detachedStartupTestCacheID, Kind: api.Run, Detach: true, Image: detachedStartupTestImage, Envs: map[string]string{},
+		PortBindings: map[string]string{"0": detachedStartupTestContainerPort},
+		Outputs:      []*api.OutputV2{{Key: detachedStartupTestPortKey, Value: detachedStartupTestPortDeclaration}},
 	}
 	writer := &detachedTestWriter{}
 	spy := &stepSpy{}
@@ -233,6 +298,8 @@ func TestExecuteStepHelperDetachedStartupFailureClosesLogsAndFinishesTracking(t 
 		return nil, errors.New("inspection unexpectedly succeeded")
 	}, spy)
 
+	// Only state and startup outputs are relevant to this assertion path.
+	//nolint:dogsled
 	state, _, _, _, outputs, _, _, err := executeStepHelper(
 		context.Background(), request, run, writer, newTestTiConfig(), false, false,
 	)

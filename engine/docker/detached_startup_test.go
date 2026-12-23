@@ -67,6 +67,72 @@ func TestDockerRunDetachedStartupInspectStartsAndInspectsBeforeReturning(t *test
 	assert.Equal(t, int64(1), api.logs.Load())
 }
 
+func TestDockerRunDetachedStartupRetriesTransientInspection(t *testing.T) {
+	api := newFakeContainerAPI(nil)
+	api.inspectDrops.Store(2)
+	port := network.MustParsePort("8082/tcp")
+	api.ports = network.PortMap{port: {{HostPort: "32768"}}}
+	d := New(api, Opts{})
+	exited := make(chan struct{})
+	ctx := WithDetachedExit(context.Background(), func() { close(exited) })
+	ctx = WithDetachedStartupInspect(ctx, func(ports network.PortMap) error {
+		assert.Equal(t, api.ports, ports)
+		return nil
+	})
+
+	state, err := d.Run(ctx, &spec.PipelineConfig{}, detachedDockerStep(), io.Discard, false, false)
+
+	require.NoError(t, err)
+	assert.False(t, state.Exited)
+	assert.Equal(t, int64(3), api.inspects.Load())
+	assert.Zero(t, api.kills.Load())
+	assert.Equal(t, int64(1), api.starts.Load())
+	api.stop()
+	select {
+	case <-exited:
+	case <-time.After(5 * time.Second):
+		t.Fatal("asynchronous follower did not report container exit")
+	}
+}
+
+func TestInspectDetachedStartupRetriesTransientPortResolution(t *testing.T) {
+	api := newFakeContainerAPI(nil)
+	d := New(api, Opts{})
+	attempts := 0
+
+	err := d.inspectDetachedStartup(context.Background(), "step", func(network.PortMap) error {
+		attempts++
+		if attempts < 2 {
+			return errors.New("published port is not visible yet")
+		}
+		return nil
+	})
+
+	require.NoError(t, err)
+	assert.Equal(t, 2, attempts)
+	assert.Equal(t, int64(2), api.inspects.Load())
+}
+
+func TestDockerRunDetachedStartupFailureUsesIndependentCleanupContext(t *testing.T) {
+	api := newFakeContainerAPI(nil)
+	d := New(api, Opts{})
+	ctx, cancel := context.WithCancel(context.Background())
+	ctx = WithDetachedExit(ctx, func() {})
+	ctx = WithDetachedStartupInspect(ctx, func(network.PortMap) error {
+		cancel()
+		return errors.New("startup context expired")
+	})
+
+	state, err := d.Run(ctx, &spec.PipelineConfig{}, detachedDockerStep(), io.Discard, false, false)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "startup context expired")
+	assert.Nil(t, state)
+	assert.Equal(t, int64(1), api.inspects.Load(), "a canceled startup must not be retried")
+	assert.Equal(t, int64(1), api.kills.Load())
+	assert.NoError(t, api.killContextErr, "Docker cleanup must not inherit startup cancellation")
+}
+
 func TestDockerRunDetachedWithoutStartupInspectKeepsLegacyHandoff(t *testing.T) {
 	api := newFakeContainerAPI(nil)
 	d := New(api, Opts{})

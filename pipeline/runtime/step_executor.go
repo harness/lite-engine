@@ -475,7 +475,13 @@ func executeStepHelper( //nolint:gocritic,gocyclo
 		defer cancel()
 	}
 
-	ctx, runRequest, startupOutputs := prepareDetachedStartupOutputs(ctx, r)
+	ctx, runRequest, startupOutputs, err := prepareDetachedStartupOutputs(ctx, r)
+	if err != nil {
+		if closeErr := wr.Close(); closeErr != nil {
+			err = multierror.Append(err, closeErr)
+		}
+		return nil, nil, nil, nil, nil, nil, "", err
+	}
 	exited, outputs, envs, artifact, outputV2, telemetryData, optimizationState, err :=
 		run(ctx, f, runRequest, wr, tiCfg)
 	if startupOutputs != nil {

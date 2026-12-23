@@ -7,6 +7,7 @@ package runtime
 import (
 	"context"
 	"io"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -22,7 +23,6 @@ import (
 	dockerclient "github.com/moby/moby/client"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"os"
 )
 
 type integrationDockerClient struct {
@@ -44,7 +44,7 @@ func (c *integrationDockerClient) ContainerCreate(
 	_ context.Context, options dockerclient.ContainerCreateOptions,
 ) (dockerclient.ContainerCreateResult, error) {
 	c.createOptions = options
-	return dockerclient.ContainerCreateResult{ID: "cache"}, nil
+	return dockerclient.ContainerCreateResult{ID: detachedStartupTestCacheID}, nil
 }
 
 func (c *integrationDockerClient) ContainerStart(
@@ -60,7 +60,7 @@ func (c *integrationDockerClient) ContainerInspect(
 	var result dockerclient.ContainerInspectResult
 	result.Container.State = &container.State{Running: c.running.Load()}
 	result.Container.NetworkSettings = &container.NetworkSettings{Ports: network.PortMap{
-		network.MustParsePort("8082/tcp"): {{HostPort: "32768"}},
+		network.MustParsePort(detachedStartupTestContainerPort): {{HostPort: "32768"}},
 	}}
 	return result, nil
 }
@@ -95,12 +95,14 @@ func TestDetachedDockerPortOutputEndToEnd(t *testing.T) {
 	eng, err := engine.NewEnv(docker.Opts{DockerClient: client})
 	require.NoError(t, err)
 	request := &api.StartStepRequest{
-		ID: "cache", Kind: api.Run, Detach: true, Image: "example/cache", Envs: map[string]string{},
-		Pull: spec.PullNever, PortBindings: map[string]string{"0": "8082/tcp"},
-		Outputs: []*api.OutputV2{{Key: "HARNESS_BUILD_CACHE_PORT", Value: "docker-port:8082/tcp", Type: api.OutputTypeString}},
+		ID: detachedStartupTestCacheID, Kind: api.Run, Detach: true, Image: detachedStartupTestImage, Envs: map[string]string{},
+		Pull: spec.PullNever, PortBindings: map[string]string{"0": detachedStartupTestContainerPort},
+		Outputs: []*api.OutputV2{{Key: "HARNESS_BUILD_CACHE_PORT", Value: detachedStartupTestPortDeclaration, Type: api.OutputTypeString}},
 	}
 	writer := &detachedTestWriter{}
 
+	// Only state and startup outputs are relevant to this assertion path.
+	//nolint:dogsled
 	state, _, _, _, outputs, _, _, err := executeStepHelper(
 		context.Background(), request, eng.Run, writer, newTestTiConfig(), false, false,
 	)
@@ -109,7 +111,7 @@ func TestDetachedDockerPortOutputEndToEnd(t *testing.T) {
 	require.NotNil(t, state)
 	assert.False(t, state.Exited)
 	assert.Equal(t, int64(1), client.starts.Load())
-	port := network.MustParsePort("8082/tcp")
+	port := network.MustParsePort(detachedStartupTestContainerPort)
 	require.Len(t, client.createOptions.HostConfig.PortBindings[port], 1)
 	assert.Equal(t, "0", client.createOptions.HostConfig.PortBindings[port][0].HostPort)
 	assert.Contains(t, client.createOptions.Config.ExposedPorts, port)

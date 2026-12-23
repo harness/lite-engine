@@ -39,6 +39,7 @@ type fakeContainerAPI struct {
 	createErr          error
 	startErr           error
 	killErr            error
+	killContextErr     error
 	ports              network.PortMap
 	nilNetworkSettings bool
 
@@ -73,8 +74,9 @@ func (f *fakeContainerAPI) ContainerStart(context.Context, string, client.Contai
 	return client.ContainerStartResult{}, f.startErr
 }
 
-func (f *fakeContainerAPI) ContainerKill(context.Context, string, client.ContainerKillOptions) (client.ContainerKillResult, error) {
+func (f *fakeContainerAPI) ContainerKill(ctx context.Context, _ string, _ client.ContainerKillOptions) (client.ContainerKillResult, error) {
 	f.kills.Add(1)
+	f.killContextErr = ctx.Err()
 	return client.ContainerKillResult{}, f.killErr
 }
 
