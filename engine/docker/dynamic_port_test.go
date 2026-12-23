@@ -32,6 +32,26 @@ func TestDockerDynamicHostPortConversion(t *testing.T) {
 	}
 }
 
+func TestCacheProxyDynamicHostPortWindowsNATDoesNotSetHostIP(t *testing.T) {
+	for _, hostPort := range []string{"", "0"} {
+		t.Run("host port "+hostPort, func(t *testing.T) {
+			step := &spec.Step{
+				Name:         "harness-build-cache",
+				PortBindings: map[string]string{hostPort: "8082/tcp"},
+			}
+			pipelineConfig := &spec.PipelineConfig{Platform: spec.Platform{OS: windowsOS}}
+
+			hostConfig := toHostConfig(pipelineConfig, step)
+
+			bindings := hostConfig.PortBindings[network.MustParsePort("8082/tcp")]
+			require.Len(t, bindings, 1)
+			assert.Equal(t, hostPort, bindings[0].HostPort)
+			assert.False(t, bindings[0].HostIP.IsValid(),
+				"Windows NAT rejects host IP addresses in port bindings")
+		})
+	}
+}
+
 func TestCacheProxyDynamicHostPortBindsToLoopback(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
