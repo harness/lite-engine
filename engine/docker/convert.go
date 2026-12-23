@@ -157,15 +157,17 @@ func toHostConfig(pipelineConfig *spec.PipelineConfig, step *spec.Step) *contain
 		portBinding := make(network.PortMap)
 		for hostPort, ctrPort := range step.PortBindings {
 			p := network.MustParsePort(ctrPort)
-			if _, ok := portBinding[p]; ok {
-				portBinding[p] = append(portBinding[p], network.PortBinding{HostPort: hostPort})
-			} else {
-				portBinding[p] = []network.PortBinding{
-					{
-						HostPort: hostPort,
-					},
-				}
+			binding := network.PortBinding{HostPort: hostPort}
+			// Only the internal cache proxy's dynamically allocated host port is
+			// restricted. Static and user-defined publications keep their legacy
+			// Docker behavior. Windows NAT rejects HostIP in port bindings, so
+			// Windows retains Docker's default NAT publication instead of claiming
+			// loopback-only enforcement that the platform cannot provide here.
+			if isBuildCacheStep(step) && (hostPort == "" || hostPort == "0") &&
+				!strings.EqualFold(pipelineConfig.Platform.OS, windowsOS) {
+				binding.HostIP = netip.MustParseAddr("127.0.0.1")
 			}
+			portBinding[p] = append(portBinding[p], binding)
 		}
 		config.PortBindings = portBinding
 	}

@@ -11,6 +11,7 @@ import (
 
 	"github.com/harness/lite-engine/internal/safego"
 	"github.com/harness/lite-engine/logstream"
+	"github.com/moby/moby/api/types/network"
 )
 
 // Backoff between attempts to learn a detached container's state while Docker
@@ -51,6 +52,23 @@ func WithDetachedExit(ctx context.Context, onExit func()) context.Context {
 func DetachedExit(ctx context.Context) func() {
 	onExit, _ := ctx.Value(detachedExitKey{}).(func())
 	return onExit
+}
+
+type detachedStartupInspectKey struct{}
+
+// WithDetachedStartupInspect requests synchronous startup inspection for an
+// opted-in detached container. Docker.Run invokes onInspect after a successful
+// container start and before returning. Logs and waiting still run in the
+// background. A nil callback preserves the existing detached startup behavior.
+func WithDetachedStartupInspect(ctx context.Context, onInspect func(network.PortMap) error) context.Context {
+	return context.WithValue(ctx, detachedStartupInspectKey{}, onInspect)
+}
+
+// DetachedStartupInspect returns the startup inspection callback, or nil when
+// the detached step did not opt in.
+func DetachedStartupInspect(ctx context.Context) func(network.PortMap) error {
+	onInspect, _ := ctx.Value(detachedStartupInspectKey{}).(func(network.PortMap) error)
+	return onInspect
 }
 
 // runDetached runs the container in the background and returns at once.
