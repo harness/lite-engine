@@ -5,6 +5,7 @@
 package logstream
 
 import (
+	"encoding/json"
 	"net/url"
 	"regexp"
 	"strings"
@@ -35,6 +36,19 @@ func containsShellSpecialChars(s string) bool {
 const (
 	minSecretLength = 2 // Minimum length for a secret to be considered for masking
 )
+
+func jsonSecretVariant(secret string) string {
+	encoded, err := json.Marshal(secret)
+	if err != nil {
+		return ""
+	}
+
+	variant := string(encoded[1 : len(encoded)-1])
+	if variant == secret || len(variant) < minSecretLength {
+		return ""
+	}
+	return variant
+}
 
 // Helper function to check if a string is likely a JSON object
 func isLikelyJSONObject(s string) bool {
@@ -224,6 +238,9 @@ func NewReplacerWithEnvs(w Writer, secrets []string, envs map[string]string) Wri
 
 				// Use advanced variant creation with all transformations
 				variants := createSecretVariants(part)
+				if jsonVariant := jsonSecretVariant(part); jsonVariant != "" {
+					variants = append(variants, jsonVariant)
+				}
 
 				// Add each unique variant to the replacer
 				for _, variant := range variants {
@@ -264,6 +281,9 @@ func NewReplacerWithEnvs(w Writer, secrets []string, envs map[string]string) Wri
 				}
 
 				oldnew = append(oldnew, part, maskedStr)
+				if jsonVariant := jsonSecretVariant(part); jsonVariant != "" {
+					oldnew = append(oldnew, jsonVariant, maskedStr)
+				}
 			}
 		}
 		// Always return a replacer to ensure regex sanitization runs

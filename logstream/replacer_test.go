@@ -69,6 +69,80 @@ func TestReplaceMultilineJson(t *testing.T) {
 	}
 }
 
+func TestReplaceJSONSecretVariants(t *testing.T) {
+	tests := []struct {
+		name        string
+		secret      string
+		jsonVariant string
+		input       string
+		expected    string
+	}{
+		{
+			name:        "double quote in JSON log",
+			secret:      `pa"ss`,
+			jsonVariant: `pa\"ss`,
+			input:       `{"pw":"pa\"ss"}`,
+			expected:    `{"pw":"**************"}`,
+		},
+		{
+			name:        "backslash",
+			secret:      `pa\ss`,
+			jsonVariant: `pa\\ss`,
+			input:       `{"pw":"pa\\ss"}`,
+			expected:    `{"pw":"**************"}`,
+		},
+		{
+			name:        "control character",
+			secret:      "pa\tss",
+			jsonVariant: `pa\tss`,
+			input:       `{"pw":"pa\tss"}`,
+			expected:    `{"pw":"**************"}`,
+		},
+		{
+			name:     "ordinary alphanumeric has no new variant",
+			secret:   "secret123",
+			input:    `{"pw":"secret123"}`,
+			expected: `{"pw":"**************"}`,
+		},
+	}
+
+	constructors := []struct {
+		name string
+		new  func(Writer, []string) Writer
+	}{
+		{name: "default", new: NewReplacer},
+		{
+			name: "advanced",
+			new: func(w Writer, secrets []string) Writer {
+				return NewReplacerWithEnvs(w, secrets, map[string]string{
+					"CI_ENABLE_EXTRA_CHARACTERS_SECRETS_MASKING": "true",
+				})
+			},
+		},
+	}
+
+	for _, constructor := range constructors {
+		t.Run(constructor.name, func(t *testing.T) {
+			for _, tt := range tests {
+				t.Run(tt.name, func(t *testing.T) {
+					if got := jsonSecretVariant(tt.secret); got != tt.jsonVariant {
+						t.Errorf("jsonSecretVariant(%q) = %q, want %q", tt.secret, got, tt.jsonVariant)
+					}
+
+					sw := &nopWriter{}
+					w := constructor.new(&nopCloser{sw}, []string{tt.secret})
+					_, _ = w.Write([]byte(tt.input))
+					w.Close()
+
+					if got := sw.data[0]; got != tt.expected {
+						t.Errorf("Got %q, want %q", got, tt.expected)
+					}
+				})
+			}
+		})
+	}
+}
+
 // Test functions for createSecretVariants
 func TestCreateSecretVariants_Essential(t *testing.T) {
 	tests := []struct {
