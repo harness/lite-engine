@@ -13,7 +13,7 @@ import (
 	"github.com/sirupsen/logrus"
 )
 
-const reportPathRegex = "**/.harness/go-cache-report.json"
+const reportPathRegex = "**/.harness/go-cache-report*.json"
 
 // ParseSavings finds and parses Go cache savings reports emitted by go-cache-proxy.
 // envs should be the step environment (preferred). Values fall back to os.Getenv
@@ -28,6 +28,17 @@ func ParseSavings(workspace string, log *logrus.Logger, envs map[string]string) 
 		return cacheState, reports, totalDurationMs, fmt.Errorf("no go cache reports found")
 	}
 
+	addReport := func(report golangTypes.Report) {
+		reports = append(reports, report)
+		totalDurationMs += int(report.DurationMs)
+		if report.Hits > 0 {
+			cacheState = types.OPTIMIZED
+		} else if (report.Gets > 0 || report.Puts > 0) && cacheState != types.OPTIMIZED {
+			cacheState = types.FULL_RUN
+		}
+	}
+	uniqueReports := make(map[golangTypes.Report]struct{})
+	legacyReports := make([]golangTypes.Report, 0)
 	processed := 0
 	for _, file := range files {
 		report, err := parseReportFile(file)
@@ -35,24 +46,48 @@ func ParseSavings(workspace string, log *logrus.Logger, envs map[string]string) 
 			log.WithError(err).WithField("file", file).Errorln("failed to parse go cache report")
 			continue
 		}
-		reports = append(reports, *report)
-		totalDurationMs += int(report.DurationMs)
-		if report.Hits > 0 {
-			cacheState = types.OPTIMIZED
-		} else if report.Gets > 0 || report.Puts > 0 {
-			if cacheState != types.OPTIMIZED {
-				cacheState = types.FULL_RUN
-			}
+		if isUniqueReportFile(file, envs) {
+			addReport(*report)
+			uniqueReports[*report] = struct{}{}
+		} else {
+			legacyReports = append(legacyReports, *report)
 		}
 		if err := os.Remove(file); err != nil && !os.IsNotExist(err) {
 			log.WithError(err).Warnf("failed to remove parsed Go cache report %s", file)
 		}
 		processed++
 	}
+	for _, legacy := range legacyReports {
+		if _, duplicate := uniqueReports[legacy]; duplicate {
+			continue
+		}
+		addReport(legacy)
+	}
 	if processed == 0 {
 		return types.DISABLED, nil, 0, fmt.Errorf("no go cache reports found")
 	}
 	return cacheState, reports, totalDurationMs, nil
+}
+
+func hasUniqueReportFileName(path string) bool {
+	base := filepath.Base(path)
+	return strings.HasPrefix(base, "go-cache-report-") && strings.HasSuffix(base, ".json")
+}
+
+func isUniqueReportFile(path string, envs map[string]string) bool {
+	if !hasUniqueReportFileName(path) {
+		return false
+	}
+	// An explicit override remains the legacy report even if its custom name
+	// happens to match the unique-file pattern.
+	if explicit := envValue(envs, "HARNESS_GO_CACHE_REPORT_PATH"); explicit != "" {
+		pathAbs, pathErr := filepath.Abs(path)
+		explicitAbs, explicitErr := filepath.Abs(explicit)
+		if pathErr == nil && explicitErr == nil && strings.EqualFold(pathAbs, explicitAbs) {
+			return false
+		}
+	}
+	return true
 }
 
 // defaultSharedEngineVolPath mirrors pipeline.GetSharedVolPath() / harness-cache
@@ -67,8 +102,7 @@ func defaultSharedEngineVolPath(envs map[string]string) string {
 	scope := executionScopeWithEnvs(envs)
 	for _, cand := range candidates {
 		if fi, err := os.Stat(cand); err == nil && fi.IsDir() {
-			report := filepath.Join(cand, "harness", scope, "go-cache-report.json")
-			if _, err := os.Stat(report); err == nil {
+			if hasSavingsReportFiles(filepath.Join(cand, "harness", scope)) {
 				return cand
 			}
 		}
@@ -86,6 +120,14 @@ func defaultSharedEngineVolPath(envs map[string]string) string {
 
 // sharedEngineVolPath is overridable in tests.
 var sharedEngineVolPath = defaultSharedEngineVolPath
+
+func hasSavingsReportFiles(dir string) bool {
+	if _, err := os.Stat(filepath.Join(dir, "go-cache-report.json")); err == nil {
+		return true
+	}
+	matches, err := filepath.Glob(filepath.Join(dir, "go-cache-report-*.json"))
+	return err == nil && len(matches) > 0
+}
 
 func findReportFiles(workspace string, envs map[string]string) []string {
 	candidates := make([]string, 0)
@@ -112,51 +154,80 @@ func findReportFiles(workspace string, envs map[string]string) []string {
 			candidates = append(candidates, path)
 		}
 	}
-
+	addDir := func(dir string) {
+		addReportDir(dir, add)
+	}
 	if explicit := envValue(envs, "HARNESS_GO_CACHE_REPORT_PATH"); explicit != "" {
 		add(explicit)
+		addUniqueReportFiles(filepath.Dir(explicit), add)
 	}
-	// Prefer the LE shared engine volume (mounted into containerized steps on
-	// hosted/VM/local Docker). Writers nest under harness/<scope>/. When both
-	// exec and stage IDs exist, only the composite scope is used — never
-	// exec-only/build-only fallbacks that parallel stages would share (and
-	// then delete after parse). Never glob harness/*/. K8s has no /tmp/engine.
-	if eng := sharedEngineVolPath(envs); eng != "" {
-		cleanEng := filepath.Clean(eng)
-		for _, scope := range executionScopeCandidates(envs) {
-			add(filepath.Join(cleanEng, "harness", scope, "go-cache-report.json"))
-		}
-		// Legacy flat path (pre-scoped writers). Shared across executions, so
-		// only consult it when this run itself has no execution/stage id.
-		if executionScopeWithEnvs(envs) == "unknown" {
-			add(filepath.Join(cleanEng, "go-cache-report.json"))
-		}
-	}
+	addEngineReportFiles(envs, addDir)
 	if tmpPath := envValue(envs, "HARNESS_TMP_PATH"); tmpPath != "" {
 		isolated := isolateSharedTmpWithEnvs(tmpPath, envs)
-		isolatedReport := filepath.Join(isolated, "go-cache-report.json")
-		add(isolatedReport)
+		addDir(isolated)
 		if isolated != filepath.Clean(tmpPath) {
 			_ = os.Remove(filepath.Join(filepath.Clean(tmpPath), "go-cache-report.json"))
 			_ = os.Remove(filepath.Join(filepath.Clean(tmpPath), "harness-go-cache-report.json"))
 		}
 	}
-	if workspace != "" {
-		add(filepath.Join(workspace, ".harness", "go-cache-report.json"))
-		matches, err := zglob.Glob(filepath.Join(workspace, reportPathRegex))
-		if err == nil {
-			for _, m := range matches {
-				add(m)
+	addWorkspaceReportFiles(workspace, add, addDir)
+	if workdir := envValue(envs, "HARNESS_WORKDIR"); workdir != "" {
+		addDir(filepath.Join(workdir, ".harness"))
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		addDir(filepath.Join(home, ".harness"))
+	}
+	return candidates
+}
+
+func addUniqueReportFiles(dir string, add func(string)) {
+	matches, err := filepath.Glob(filepath.Join(dir, "go-cache-report-*.json"))
+	if err == nil {
+		for _, match := range matches {
+			add(match)
+		}
+	}
+}
+
+func addReportDir(dir string, add func(string)) {
+	add(filepath.Join(dir, "go-cache-report.json"))
+	addUniqueReportFiles(dir, add)
+}
+
+// addEngineReportFiles prefers the LE shared engine volume (mounted into
+// containerized steps on hosted/VM/local Docker). K8s has no /tmp/engine.
+func addEngineReportFiles(envs map[string]string, addDir func(string)) {
+	eng := sharedEngineVolPath(envs)
+	if eng == "" {
+		return
+	}
+	cleanEng := filepath.Clean(eng)
+	// When both exec and stage IDs exist, only the composite scope is used —
+	// never exec-only/build-only fallbacks that parallel stages would share
+	// (and then delete after parse). Never glob harness/*/.
+	for _, scope := range executionScopeCandidates(envs) {
+		addDir(filepath.Join(cleanEng, "harness", scope))
+	}
+	// Legacy flat path (pre-scoped writers). Shared across executions, so only
+	// consult it when this run itself has no execution/stage id.
+	if executionScopeWithEnvs(envs) == "unknown" {
+		addDir(cleanEng)
+	}
+}
+
+func addWorkspaceReportFiles(workspace string, add, addDir func(string)) {
+	if workspace == "" {
+		return
+	}
+	addDir(filepath.Join(workspace, ".harness"))
+	matches, err := zglob.Glob(filepath.Join(workspace, reportPathRegex))
+	if err == nil {
+		for _, match := range matches {
+			if filepath.Base(match) == "go-cache-report.json" || hasUniqueReportFileName(match) {
+				add(match)
 			}
 		}
 	}
-	if workdir := envValue(envs, "HARNESS_WORKDIR"); workdir != "" {
-		add(filepath.Join(workdir, ".harness", "go-cache-report.json"))
-	}
-	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		add(filepath.Join(home, ".harness", "go-cache-report.json"))
-	}
-	return candidates
 }
 
 // envValue prefers step envs (Cloud VM parse path) then the LE process env

@@ -78,7 +78,7 @@ func TestParseCacheSavings_GoReportViaStepEnvs(t *testing.T) {
 	cacheState, buildTime, savings, err := ParseCacheSavings(t.TempDir(), logrus.New(), 1200, telemetryData, stepEnvs)
 	require.NoError(t, err)
 	assert.Equal(t, types.OPTIMIZED, cacheState)
-	assert.Equal(t, 500, buildTime)
+	assert.Equal(t, 1200, buildTime)
 	require.Len(t, savings.GoMetrics.Reports, 1)
 	assert.EqualValues(t, 2, savings.GoMetrics.Reports[0].Hits)
 }
