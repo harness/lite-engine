@@ -5,6 +5,8 @@
 package cache
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"os"
 	"path/filepath"
 	"testing"
@@ -78,7 +80,7 @@ func TestCheckBuildToolMarkers(t *testing.T) {
 			}
 
 			telemetryData := &types.TelemetryData{}
-			checkBuildToolMarkers(baseDir, telemetryData, logrus.New())
+			checkBuildToolMarkers(baseDir, telemetryData, logrus.New(), nil)
 
 			tt.assertFn(t, telemetryData)
 		})
@@ -94,7 +96,7 @@ func TestCheckBuildToolMarkers_RenamesProcessedFile(t *testing.T) {
 	f.Close()
 
 	telemetryData := &types.TelemetryData{}
-	checkBuildToolMarkers(baseDir, telemetryData, logrus.New())
+	checkBuildToolMarkers(baseDir, telemetryData, logrus.New(), nil)
 
 	assert.True(t, telemetryData.BuildIntelligenceMetaData.IsBazelBIUsed)
 
@@ -123,4 +125,60 @@ func TestCheckMarkerFileExists(t *testing.T) {
 		_, err = os.Stat(path + ".processed")
 		assert.NoError(t, err)
 	})
+}
+
+func scopedBazelMarkerForTest(scope string) string {
+	digest := sha256.Sum256([]byte(scope))
+	return "bi-bazel-" + hex.EncodeToString(digest[:])
+}
+
+func TestBazelMarkerNameMatchesCacheProxyVector(t *testing.T) {
+	const want = "bi-bazel-d6019f6f051882fc7d92e676c1618e7f7748e1bb814433475df92a8663da0395"
+	got := bazelMarkerName(map[string]string{bazelMarkerScopeEnv: "stage-runtime-A"})
+	assert.Equal(t, want, got)
+}
+
+func TestCheckBuildToolMarkers_ScopedBazelStagesAreIndependent(t *testing.T) {
+	baseDir := t.TempDir()
+	markerA := scopedBazelMarkerForTest(`..\stage:A`)
+	markerB := scopedBazelMarkerForTest("stage-runtime-B")
+	for _, name := range []string{markerA, markerB, "bi-bazel"} {
+		if err := os.WriteFile(filepath.Join(baseDir, name), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	telemetryA := &types.TelemetryData{}
+	checkBuildToolMarkers(baseDir, telemetryA, logrus.New(), map[string]string{bazelMarkerScopeEnv: `..\stage:A`})
+	assert.True(t, telemetryA.BuildIntelligenceMetaData.IsBazelBIUsed)
+	assert.NoFileExists(t, filepath.Join(baseDir, markerA))
+	assert.FileExists(t, filepath.Join(baseDir, markerA+".processed"))
+	assert.FileExists(t, filepath.Join(baseDir, markerB), "consuming A must not consume B")
+	assert.FileExists(t, filepath.Join(baseDir, "bi-bazel"), "scoped readers must not consume a legacy marker")
+
+	// A repeated read in A must not fall back to another component's legacy marker.
+	repeatedA := &types.TelemetryData{}
+	checkBuildToolMarkers(baseDir, repeatedA, logrus.New(), map[string]string{bazelMarkerScopeEnv: `..\stage:A`})
+	assert.False(t, repeatedA.BuildIntelligenceMetaData.IsBazelBIUsed)
+
+	telemetryB := &types.TelemetryData{}
+	checkBuildToolMarkers(baseDir, telemetryB, logrus.New(), map[string]string{bazelMarkerScopeEnv: "stage-runtime-B"})
+	assert.True(t, telemetryB.BuildIntelligenceMetaData.IsBazelBIUsed)
+	assert.FileExists(t, filepath.Join(baseDir, markerB+".processed"))
+	assert.FileExists(t, filepath.Join(baseDir, "bi-bazel"))
+}
+
+func TestCheckBuildToolMarkers_ScopeDoesNotChangeOtherTools(t *testing.T) {
+	baseDir := t.TempDir()
+	for _, name := range []string{"bi-go", "bi-gradle", "bi-maven"} {
+		if err := os.WriteFile(filepath.Join(baseDir, name), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	telemetry := &types.TelemetryData{}
+	checkBuildToolMarkers(baseDir, telemetry, logrus.New(), map[string]string{bazelMarkerScopeEnv: "stage-A"})
+	assert.True(t, telemetry.BuildIntelligenceMetaData.IsGoBIUsed)
+	assert.True(t, telemetry.BuildIntelligenceMetaData.IsGradleBIUsed)
+	assert.True(t, telemetry.BuildIntelligenceMetaData.IsMavenBIUsed)
+	assert.False(t, telemetry.BuildIntelligenceMetaData.IsBazelBIUsed)
 }

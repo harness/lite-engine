@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/harness/lite-engine/pipeline"
 	"github.com/harness/ti-client/types"
 	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/assert"
@@ -81,4 +82,28 @@ func TestParseCacheSavings_GoReportViaStepEnvs(t *testing.T) {
 	assert.Equal(t, 500, buildTime)
 	require.Len(t, savings.GoMetrics.Reports, 1)
 	assert.EqualValues(t, 2, savings.GoMetrics.Reports[0].Hits)
+}
+
+func TestParseCacheSavings_ScopedBazelMarkerViaStepEnvs(t *testing.T) {
+	t.Setenv("HARNESS_WORKDIR", t.TempDir())
+	t.Setenv("HARNESS_TMP_PATH", "")
+	t.Setenv("HARNESS_EXECUTION_ID", "")
+	t.Setenv("HARNESS_STAGE_ID", "")
+	t.Setenv("HARNESS_BUILD_ID", "")
+	t.Setenv("HARNESS_GO_CACHE_REPORT_PATH", "")
+
+	scope := `..\stage:A/one`
+	markerDir := pipeline.GetSharedVolPath()
+	require.NoError(t, os.MkdirAll(markerDir, 0o700))
+	marker := scopedBazelMarkerForTest(scope)
+	require.NoError(t, os.WriteFile(filepath.Join(markerDir, marker), nil, 0o600))
+
+	telemetryData := &types.TelemetryData{}
+	envs := map[string]string{bazelMarkerScopeEnv: scope}
+	cacheState, buildTime, _, err := ParseCacheSavings(t.TempDir(), logrus.New(), 4200, telemetryData, envs)
+	require.NoError(t, err)
+	assert.Equal(t, types.OPTIMIZED, cacheState)
+	assert.Equal(t, 4200, buildTime)
+	assert.True(t, telemetryData.BuildIntelligenceMetaData.IsBazelBIUsed)
+	assert.FileExists(t, filepath.Join(markerDir, marker+".processed"))
 }
