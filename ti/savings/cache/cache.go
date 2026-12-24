@@ -111,11 +111,12 @@ func applyGoCacheSavings(
 	} else if cacheState == types.DISABLED {
 		cacheState = goCacheState
 	}
-	if buildTime == 0 && goDurationMs > 0 {
-		buildTime = goDurationMs
-	}
 	if buildTime == 0 {
-		buildTime = int(cmdTimeTaken)
+		if cmdTimeTaken > 0 {
+			buildTime = int(cmdTimeTaken)
+		} else if goDurationMs > 0 {
+			buildTime = goDurationMs
+		}
 	}
 	return cacheState, buildTime
 }

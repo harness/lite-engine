@@ -215,12 +215,12 @@ func TestDefaultSharedEngineVolPath(t *testing.T) {
 	if err := os.WriteFile(report, []byte(`{"version":1}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	got = defaultSharedEngineVolPath(map[string]string{
+	got = selectSharedEngineVolPath(map[string]string{
 		"HARNESS_WORKDIR":      workdir,
 		"HARNESS_EXECUTION_ID": "exec-local",
-	})
+	}, []string{filepath.Join(workdir, "missing-canonical-engine"), eng})
 	if got != eng {
-		t.Fatalf("defaultSharedEngineVolPath(scoped report) = %q, want %q", got, eng)
+		t.Fatalf("selectSharedEngineVolPath(scoped report) = %q, want %q", got, eng)
 	}
 }
 
