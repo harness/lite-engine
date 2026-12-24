@@ -48,6 +48,7 @@ func TestSetCoverageTelemetryEnv(t *testing.T) {
 }
 
 func TestExecuteRunStepCoverageTelemetryEnv(t *testing.T) {
+	t.Setenv("HARNESS_WORKDIR", t.TempDir())
 	require.NoError(t, os.MkdirAll(pipeline.GetSharedVolPath(), 0o755))
 	tiConfig := tiCfg.New("", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", false, "", "")
 
@@ -62,14 +63,16 @@ func TestExecuteRunStepCoverageTelemetryEnv(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			request := &api.StartStepRequest{ID: "coverage-env", Envs: map[string]string{}}
 			request.Run.Command = tc.command
-			var gotMarker bool
+			var called, gotMarker bool
 			run := func(_ context.Context, step *spec.Step, _ io.Writer, _, _ bool) (*runnerRuntime.State, error) {
+				called = true
 				_, gotMarker = step.Envs[coverageTelemetryEnv]
 				return &runnerRuntime.State{Exited: true, ExitCode: 0}, nil
 			}
 
 			_, _, _, _, _, _, _, err := executeRunStep(context.Background(), run, request, io.Discard, &tiConfig) //nolint:dogsled
 			require.NoError(t, err)
+			require.True(t, called, "step was not executed")
 			require.Equal(t, tc.wantMarker, gotMarker)
 		})
 	}
