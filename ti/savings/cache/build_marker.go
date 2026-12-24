@@ -5,6 +5,8 @@
 package cache
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"os"
 	"path/filepath"
 
@@ -12,11 +14,26 @@ import (
 	"github.com/sirupsen/logrus"
 )
 
+const bazelMarkerScopeEnv = "HARNESS_BI_MARKER_SCOPE"
+
+// bazelMarkerName mirrors harness-cache's local-runner marker naming. A scoped
+// stage must never consume the legacy shared marker: an older proxy may not
+// support scoped reporting, but its marker cannot safely be attributed here.
+func bazelMarkerName(envs map[string]string) string {
+	name := "bi-bazel"
+	if envs == nil || envs[bazelMarkerScopeEnv] == "" {
+		return name
+	}
+	digest := sha256.Sum256([]byte(envs[bazelMarkerScopeEnv]))
+	return name + "-" + hex.EncodeToString(digest[:])
+}
+
 // checkBuildToolMarkers checks for marker files under baseDir (the shared
 // engine volume, mounted into every step container by lite-engine — see
 // pipeline.GetSharedVolPath) and sets the corresponding flags in the
 // telemetry data.
-func checkBuildToolMarkers(baseDir string, telemetryData *types.TelemetryData, log *logrus.Logger) {
+func checkBuildToolMarkers(
+	baseDir string, telemetryData *types.TelemetryData, log *logrus.Logger, envs map[string]string) {
 	// Check Maven marker file
 	if checkMarkerFileExists(filepath.Join(baseDir, "bi-maven"), log) {
 		telemetryData.BuildIntelligenceMetaData.IsMavenBIUsed = true
@@ -28,7 +45,7 @@ func checkBuildToolMarkers(baseDir string, telemetryData *types.TelemetryData, l
 	}
 
 	// Check Bazel marker file
-	if checkMarkerFileExists(filepath.Join(baseDir, "bi-bazel"), log) {
+	if checkMarkerFileExists(filepath.Join(baseDir, bazelMarkerName(envs)), log) {
 		telemetryData.BuildIntelligenceMetaData.IsBazelBIUsed = true
 	}
 

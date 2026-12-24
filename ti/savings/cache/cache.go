@@ -44,7 +44,7 @@ func ParseCacheSavings(
 	savingsRequest.GradleMetrics = gradleTypes.Metrics{Profiles: profiles}
 
 	// Check for build tool marker files before returning telemetry data
-	checkBuildToolMarkers(pipeline.GetSharedVolPath(), telemetryData, log)
+	checkBuildToolMarkers(pipeline.GetSharedVolPath(), telemetryData, log, envs)
 
 	if gradleCacheState == types.DISABLED && telemetryData.BuildIntelligenceMetaData.IsGradleBIUsed {
 		log.Infof("Build Intelligence savings data is unavailable. To view savings data in the UI, please add the --profile flag to your Gradle command.")
