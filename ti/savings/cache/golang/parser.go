@@ -99,6 +99,10 @@ func defaultSharedEngineVolPath(envs map[string]string) string {
 	if workdir := envValue(envs, "HARNESS_WORKDIR"); workdir != "" {
 		candidates = append(candidates, filepath.Join(workdir, "tmp", "engine"))
 	}
+	return selectSharedEngineVolPath(envs, candidates)
+}
+
+func selectSharedEngineVolPath(envs map[string]string, candidates []string) string {
 	scope := executionScopeWithEnvs(envs)
 	for _, cand := range candidates {
 		if fi, err := os.Stat(cand); err == nil && fi.IsDir() {

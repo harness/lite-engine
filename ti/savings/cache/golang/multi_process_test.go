@@ -139,17 +139,21 @@ func TestParseSavingsExplicitPatternNamedLegacyIsDeduplicated(t *testing.T) {
 	}
 }
 
-func TestDefaultSharedEngineVolPathPrefersUniqueScopedReport(t *testing.T) {
+func TestSelectSharedEngineVolPathPrefersUniqueScopedReport(t *testing.T) {
 	workdir := t.TempDir()
+	canonical := filepath.Join(workdir, "canonical-engine")
+	if err := os.MkdirAll(canonical, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	engine := filepath.Join(workdir, "tmp", "engine")
 	writeMultiProcessReport(t, filepath.Join(engine, "harness", "exec-unique", "go-cache-report-one.json"), &golangTypes.Report{
 		Version: 1, Gets: 1, Hits: 1,
 	})
-	if got := defaultSharedEngineVolPath(map[string]string{
+	if got := selectSharedEngineVolPath(map[string]string{
 		"HARNESS_WORKDIR":      workdir,
 		"HARNESS_EXECUTION_ID": "exec-unique",
-	}); got != engine {
-		t.Fatalf("defaultSharedEngineVolPath() = %q, want engine containing unique report %q", got, engine)
+	}, []string{canonical, engine}); got != engine {
+		t.Fatalf("selectSharedEngineVolPath() = %q, want engine containing unique report %q", got, engine)
 	}
 }
 
