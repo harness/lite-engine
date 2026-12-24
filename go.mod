@@ -18,7 +18,7 @@ require (
 	github.com/harness/godotenv/v2 v2.0.0
 	github.com/harness/godotenv/v3 v3.0.1
 	github.com/harness/godotenv/v4 v4.0.2
-	github.com/harness/ti-client v0.0.0-20261215064201-0a8878ab8108
+	github.com/harness/ti-client v0.0.0-20261221133332-8ea40dae4d0a
 	github.com/hashicorp/go-multierror v1.1.1
 	github.com/kelseyhightower/envconfig v1.4.0
 	github.com/klauspost/compress v1.18.0
@@ -109,5 +109,3 @@ require (
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20261123191846-1e707ab9fbc2 // indirect
 	google.golang.org/grpc v1.84.0 // indirect
 )
-
-replace github.com/harness/ti-client => github.com/ayushnri2308/ti-client v0.0.0-20261217070927-d6ab062c8728

@@ -54,7 +54,11 @@ func executeRunStep(ctx context.Context, f RunFunc, r *api.StartStepRequest, out
 	internalTempFiles = append(internalTempFiles, exportEnvFile)
 	step.Envs["DRONE_ENV"] = exportEnvFile
 	telemetryData := &types.TelemetryData{}
-	coverageMarker := setCoverageTelemetryEnv(step)
+	// Plugin steps also run here, without a command; coverage uploads only come from Run steps.
+	var coverageMarker string
+	if len(step.Command) > 0 {
+		coverageMarker = setCoverageTelemetryEnv(step)
+	}
 
 	// Set annotations file path for producers to write rich annotations JSON
 	annotationsFile := fmt.Sprintf("%s/%s-annotations.json", pipeline.GetSharedVolPath(), step.ID)

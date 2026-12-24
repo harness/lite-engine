@@ -6,14 +6,19 @@
 package runtime
 
 import (
+	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	runnerRuntime "github.com/drone/runner-go/pipeline/runtime"
+	"github.com/harness/lite-engine/api"
 	"github.com/harness/lite-engine/engine"
 	"github.com/harness/lite-engine/engine/spec"
 	"github.com/harness/lite-engine/pipeline"
+	tiCfg "github.com/harness/lite-engine/ti/config"
 	"github.com/harness/ti-client/types"
 	"github.com/stretchr/testify/require"
 )
@@ -40,6 +45,34 @@ func TestSetCoverageTelemetryEnv(t *testing.T) {
 		require.Empty(t, setCoverageTelemetryEnv(step))
 		require.NotContains(t, step.Envs, coverageTelemetryEnv)
 	})
+}
+
+func TestExecuteRunStepCoverageTelemetryEnv(t *testing.T) {
+	require.NoError(t, os.MkdirAll(pipeline.GetSharedVolPath(), 0o755))
+	tiConfig := tiCfg.New("", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", false, "", "")
+
+	for _, tc := range []struct {
+		name       string
+		command    []string
+		wantMarker bool
+	}{
+		{name: "run step", command: []string{"true"}, wantMarker: true},
+		{name: "plugin step"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			request := &api.StartStepRequest{ID: "coverage-env", Envs: map[string]string{}}
+			request.Run.Command = tc.command
+			var gotMarker bool
+			run := func(_ context.Context, step *spec.Step, _ io.Writer, _, _ bool) (*runnerRuntime.State, error) {
+				_, gotMarker = step.Envs[coverageTelemetryEnv]
+				return &runnerRuntime.State{Exited: true, ExitCode: 0}, nil
+			}
+
+			_, _, _, _, _, _, _, err := executeRunStep(context.Background(), run, request, io.Discard, &tiConfig) //nolint:dogsled
+			require.NoError(t, err)
+			require.Equal(t, tc.wantMarker, gotMarker)
+		})
+	}
 }
 
 func TestFillCoverageTelemetry(t *testing.T) {
