@@ -140,6 +140,7 @@ func TestParseSavingsExplicitPatternNamedLegacyIsDeduplicated(t *testing.T) {
 }
 
 func TestSelectSharedEngineVolPathPrefersUniqueScopedReport(t *testing.T) {
+	clearHarnessScopeEnvs(t)
 	workdir := t.TempDir()
 	canonical := filepath.Join(workdir, "canonical-engine")
 	if err := os.MkdirAll(canonical, 0o755); err != nil {
